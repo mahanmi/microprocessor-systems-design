@@ -1,0 +1,13 @@
+
+	  Basic Exec. Time: 3.95 s, Ln(2) Value: 0.693147180095 (with 1/64 of iterations)
+
+
+
+### Mahan Majlesi & 402170516 ###
+
+	Your Code Exec. Time: 7.73 s, Ln(2) Value: 0.693147179851
+
+	Speed-Up: 32.71
+
+
+
