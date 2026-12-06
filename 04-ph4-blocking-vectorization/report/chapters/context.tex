@@ -1,0 +1,533 @@
+% -------------------------------------------------------
+%  Section 1: introduction & choice (الف)
+% -------------------------------------------------------
+\section{مقدمه و انتخاب پایه‌ی فاز ۴}
+
+در فاز ۲ با \lr{Transpose} و \lr{Block} مشکل دسترسی \lr{column-wise} و
+\lr{cache miss} حل شد، و در فاز ۳ با اعمال \lr{Loop Unrolling} روی نسخه‌ی
+\lr{Transpose} شده، از قابلیت اجرای همزمان چند دستور (\lr{ILP}) پردازنده
+استفاده شد. نتیجه‌ی فاز ۳ به‌صورت خلاصه:
+
+\begin{table}[H]
+	\centering
+	\caption{زمان اجرای بهترین روش فاز ۳ (\lr{matrix\_mult\_unroll\_8}) --- نتایج فاز ۳}
+	\label{tab:ph3_recap}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{روش} & \textbf{\lr{n=1024}} & \textbf{\lr{n=2048}} & \textbf{\lr{n=4096}} \\
+		\hline
+		\lr{\texttt{unroll\_8}} & \lr{0.44 s} & \lr{3.24 s} & \lr{24.92 s} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\lr{\texttt{matrix\_mult\_unroll\_8}} نقطه‌ی اشباع \lr{speedup} در فاز ۳ بود:
+هشت \lr{accumulator} مستقل، بیشترین بهره را از واحدهای \lr{FP} پردازنده
+می‌گرفتند بدون آنکه فشار اضافه‌ی \lr{register spilling}\ (مانند فاکتور ۱۶)
+ایجاد شود.
+
+\subsection*{بند الف: انتخاب پایه‌ی فاز ۴}
+
+برای فاز ۴، \textbf{\lr{matrix\_mult\_unroll\_8}} به‌عنوان پایه انتخاب شد، با
+این استدلال:
+
+\begin{itemize}
+	\item این تابع همین حالا شامل \lr{Transpose} است، بنابراین هر دو دستاورد
+	فاز‌های قبلی (دسترسی \lr{sequential} + \lr{ILP}) را در خود دارد.
+	\item در فاز ۳ بهترین \lr{speedup} (نقطه‌ی اشباع) را در هر سه اندازه‌ی
+	آزمایش‌شده داشت.
+	\item شروع از قوی‌ترین نسخه‌ی موجود، امکان می‌دهد بهبودهای \lr{cache} و
+	\lr{vector} در بندهای ب و پ به‌صورت \lr{incremental} و قابل مقایسه روی
+	همین پایه اعمال و گزارش شوند.
+\end{itemize}
+
+% -------------------------------------------------------
+%  Section 2: Part (ب) - cache friendly
+% -------------------------------------------------------
+\section{بند ب: تبدیل به کد \lr{Cache-Friendly}}
+
+\subsection{مشکل: بازخوانی کامل \lr{bT} به ازای هر سطر از \lr{A}}
+
+در \lr{\texttt{matrix\_mult\_unroll\_8}}، ماتریس \lr{B} یک‌بار \lr{Transpose}
+می‌شود (\lr{bT})، و سپس برای \textbf{هر سطر $i$ از $A$}، حلقه‌ی روی $j$ تمام
+$n$ سطر \lr{bT} (یعنی کل ماتریس \lr{bT}) را می‌خواند. حجم \lr{bT}:
+
+\[
+\text{حجم } bT = n \times n \times 8 \text{ بایت}
+\]
+
+برای \lr{n=2048} این مقدار $\approx 32$ مگابایت و برای \lr{n=4096}،
+$\approx 128$ مگابایت است --- در هر دو حالت بسیار بزرگ‌تر از \lr{cache}های
+\lr{L1}/\lr{L2}. در نتیجه، به ازای هر یک از $n$ سطر $A$، کل \lr{bT} دوباره از
+\lr{RAM} (یا \lr{L3}) خوانده می‌شود: مجموعاً \lr{bT} حدود $n$ بار از حافظه‌ی
+کند خوانده می‌شود.
+
+\subsection{راه‌حل: \lr{Blocking} روی ستون‌های \lr{B} (سطرهای \lr{bT})}
+
+ایده: به‌جای پیمایش کامل \lr{bT} برای هر سطر $i$، ستون‌های \lr{B} (= سطرهای
+\lr{bT}) را در بلوک‌های \lr{BS} تایی گروه‌بندی می‌کنیم. برای هر بلوک \lr{jj}،
+\textbf{تمام} سطرهای $A$ پیمایش می‌شوند در حالی که فقط همان بلوک \lr{BS}
+سطر از \lr{bT} مورد نیاز است:
+
+\[
+\text{حجم بلوک } bT = BS \times n \times 8 \text{ بایت}
+\]
+
+با \lr{BS=64} و \lr{n=2048}، حجم بلوک $= 64 \times 2048 \times 8 = 1$ مگابایت
+--- اندازه‌ای که در \lr{cache}های \lr{L2} امروزی به‌راحتی جا می‌شود و در طول
+پیمایش $n$ سطر $A$ \lr{cache-resident} می‌ماند. این یعنی هر بلوک از \lr{bT}
+فقط \textbf{یک‌بار} از حافظه‌ی کند خوانده می‌شود (به‌جای $n$ بار)، یعنی کاهش
+ترافیک حافظه به میزان تقریبی \lr{BS}$\times$.
+
+\subsection{پیاده‌سازی: \lr{matrix\_mult\_cache\_friendly}}
+
+ساختار حلقه‌ها نسبت به \lr{\texttt{unroll\_8}} تغییر کرده: حلقه‌ی بیرونی روی
+\lr{jj} (بلوک ستون‌های \lr{bT}) است، سپس همه‌ی سطرهای $i$، و در نهایت $j$ درون
+بلوک. حلقه‌ی داخلی روی $k$ دقیقاً همان هشت \lr{accumulator} مستقل
+\lr{\texttt{unroll\_8}} را حفظ می‌کند:
+
+\begin{latin}
+	\begin{verbatim}
+		void matrix_mult_cache_friendly(int n, int block_size,
+		                                 double *a, double *b, double *c)
+		{
+		    register int i, j, k, jj;
+		    register double cij0, cij1, cij2, cij3, cij4, cij5, cij6, cij7;
+		    register double *at, *bt;
+		    double *bT = (double *)ALIGNED_MALLOC((size_t)n * n * sizeof(double), 64);
+		    if (bT == NULL) { printf("Memory Allocation Error\n\n"); return; }
+
+		    // transpose B (sequential access for both A and bT)
+		    for (i = 0; i < n; i++)
+		        for (j = 0; j < n; j++)
+		            bT[j * n + i] = b[i * n + j];
+
+		    // jj: block of columns of B (= rows of bT) kept cache-resident
+		    // while reused across all rows i of A
+		    for (jj = 0; jj < n; jj += block_size)
+		        for (i = 0; i < n; i++)
+		            for (j = jj; j < jj + block_size && j < n; j++) {
+		                cij0 = 0; cij1 = 0; cij2 = 0; cij3 = 0;
+		                cij4 = 0; cij5 = 0; cij6 = 0; cij7 = 0;
+		                for (k = 0, at = &a[i * n], bt = &bT[j * n];
+		                     k <= n - 8; k += 8, at += 8, bt += 8) {
+		                    cij0 += at[0] * bt[0];
+		                    cij1 += at[1] * bt[1];
+		                    cij2 += at[2] * bt[2];
+		                    cij3 += at[3] * bt[3];
+		                    cij4 += at[4] * bt[4];
+		                    cij5 += at[5] * bt[5];
+		                    cij6 += at[6] * bt[6];
+		                    cij7 += at[7] * bt[7];
+		                }
+		                for (; k < n; k++, at++, bt++)
+		                    cij0 += *at * *bt;
+		                c[i * n + j] = cij0 + cij1 + cij2 + cij3
+		                             + cij4 + cij5 + cij6 + cij7;
+		            }
+
+		    ALIGNED_FREE(bT);
+		}
+	\end{verbatim}
+\end{latin}
+
+تابع با \lr{BS=64} (مطابق ردیف \lr{cache friendly} اسلاید درس) فراخوانی
+می‌شود. توجه شود برخلاف \lr{\texttt{matrix\_mult\_block}} فاز ۲ که روی هر سه
+بُعد $i,j,k$ بلوک‌بندی می‌کرد، اینجا فقط روی $j$ (ستون‌های \lr{bT}) بلوک‌بندی
+شده است؛ چون پس از \lr{Transpose}، دسترسی به \lr{\texttt{at}} و
+\lr{\texttt{bt}} در حلقه‌ی $k$ از قبل \lr{sequential} است و نیازی به
+بلوک‌بندی $k$ نیست --- تنها مشکل باقی‌مانده، حجم \lr{bT} در راستای $j$ بود.
+
+\subsection{نتایج}
+
+\begin{table}[H]
+	\centering
+	\caption{زمان اجرا و \lr{Speedup} نسبت به \lr{unroll\_8} --- سیستم آزمایشگاه (\lr{x86}, \lr{BS=64})}
+	\label{tab:cache_friendly_results}
+	\begin{tabular}{|l|c|c|c|}
+		\hline
+		\textbf{روش} & \textbf{\lr{n=1024}} & \textbf{\lr{n=2048}} & \textbf{\lr{n=4096}} \\
+		\hline
+		\lr{\texttt{unroll\_8} (مرجع)} & \lr{0.160 s} & \lr{2.948 s} & \lr{23.360 s} \\
+		\lr{\texttt{cache\_friendly}}  & \lr{0.111 s} & \lr{0.954 s} & \lr{9.764 s} \\
+		\hline
+		\textbf{\lr{Speedup}} & \lr{1.44$\times$} & \lr{3.09$\times$} & \lr{2.39$\times$} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\textit{توضیح:} اعداد این جدول با اجرای برنامه روی سیستم \lr{x86} آزمایشگاه
+(بخش «نحوه‌ی بازتولید نتایج» در انتهای گزارش) به‌دست آمده‌اند.
+
+% -------------------------------------------------------
+%  Section 3: Part (پ) - vectorization
+% -------------------------------------------------------
+\section{بند پ: برداری‌سازی (\lr{Vectorization})}
+
+روی کد \lr{cache-friendly} بند ب، دو نسخه‌ی برداری‌شده پیاده‌سازی شد.
+
+\subsection{نسخه‌ی اول: \lr{matrix\_mult\_vector} (\lr{AVX2 + FMA})}
+
+این نسخه از \lr{intrinsic}های \lr{AVX2} (\lr{\texttt{<immintrin.h>}}) استفاده
+می‌کند. به‌جای هشت \lr{accumulator} اسکالر، دو \lr{accumulator} از نوع
+\lr{\texttt{\_\_m256d}} (هرکدام ۴ عدد \lr{double} = ۲۵۶ بیت) به‌کار می‌روند، یعنی
+در هر تکرار حلقه‌ی $k$، \textbf{۸ عدد \lr{double}} با یک دستور
+\lr{\texttt{\_mm256\_fmadd\_pd}} (\lr{Fused Multiply-Add}) پردازش می‌شوند. ساختار
+بلوک‌بندی (\lr{BS=64}) دقیقاً مانند \lr{\texttt{matrix\_mult\_cache\_friendly}}
+حفظ شده است. تابع کمکی \lr{\texttt{hsum\_pd}} مجموع چهار \lr{lane} یک
+\lr{\texttt{\_\_m256d}} را به یک عدد اسکالر تبدیل می‌کند:
+
+\begin{latin}
+	\begin{verbatim}
+		static inline double hsum_pd(__m256d v) {
+		    __m256d vsum = _mm256_hadd_pd(v, v);
+		    __m128d lo = _mm256_castpd256_pd128(vsum);
+		    __m128d hi = _mm256_extractf128_pd(vsum, 1);
+		    __m128d sum = _mm_add_pd(lo, hi);
+		    return _mm_cvtsd_f64(sum);
+		}
+
+		void matrix_mult_vector(int n, int block_size,
+		                         double *a, double *b, double *c)
+		{
+		    register int i, j, k, jj;
+		    double *at, *bt;
+		    double *bT = (double *)ALIGNED_MALLOC((size_t)n * n * sizeof(double), 64);
+		    if (bT == NULL) { printf("Memory Allocation Error\n\n"); return; }
+
+		    for (i = 0; i < n; i++)
+		        for (j = 0; j < n; j++)
+		            bT[j * n + i] = b[i * n + j];
+
+		    for (jj = 0; jj < n; jj += block_size)
+		        for (i = 0; i < n; i++)
+		            for (j = jj; j < jj + block_size && j < n; j++) {
+		                __m256d acc0 = _mm256_setzero_pd();
+		                __m256d acc1 = _mm256_setzero_pd();
+		                at = &a[i * n];
+		                bt = &bT[j * n];
+		                for (k = 0; k <= n - 8; k += 8, at += 8, bt += 8) {
+		                    __m256d va0 = _mm256_loadu_pd(at);
+		                    __m256d vb0 = _mm256_loadu_pd(bt);
+		                    acc0 = _mm256_fmadd_pd(va0, vb0, acc0);
+
+		                    __m256d va1 = _mm256_loadu_pd(at + 4);
+		                    __m256d vb1 = _mm256_loadu_pd(bt + 4);
+		                    acc1 = _mm256_fmadd_pd(va1, vb1, acc1);
+		                }
+		                double cij = hsum_pd(acc0) + hsum_pd(acc1);
+		                for (; k < n; k++, at++, bt++)
+		                    cij += *at * *bt;
+		                c[i * n + j] = cij;
+		            }
+
+		    ALIGNED_FREE(bT);
+		}
+	\end{verbatim}
+\end{latin}
+
+این تابع فقط زمانی کامپایل می‌شود که کامپایلر با پرچم‌های \lr{\texttt{-mavx2
+-mfma}} اجرا شود (\lr{\texttt{\#if defined(\_\_AVX2\_\_) \&\& defined(\_\_FMA\_\_)}}).
+علاوه بر این، در زمان اجرا با
+\lr{\texttt{\_\_builtin\_cpu\_supports("avx2")}} و \lr{\texttt{("fma")}} بررسی
+می‌شود که پردازنده واقعاً از این دستورات پشتیبانی می‌کند؛ در غیر این صورت این
+بخش از آزمایش‌ها \lr{SKIP} می‌شود تا برنامه روی هر پردازنده‌ای (با یا بدون
+\lr{AVX2}) بدون خطا اجرا شود.
+
+\subsection{نسخه‌ی دوم: \lr{matrix\_mult\_transpose\_vector} (\lr{GNU Vector Extensions})}
+
+نسخه‌ی ساده‌تر و قابل‌حمل‌تر، بدون \lr{FMA} و بدون بلوک‌بندی، با استفاده از
+بسط برداری \lr{GCC}/\lr{Clang}:
+
+\begin{latin}
+	\begin{verbatim}
+		typedef double v4df_u __attribute__((vector_size(32), aligned(8)));
+
+		void matrix_mult_transpose_vector(int n, double *a, double *b, double *c)
+		{
+		    register int i, j, k;
+		    double *at, *bt;
+		    double *bT = (double *)ALIGNED_MALLOC((size_t)n * n * sizeof(double), 64);
+		    if (bT == NULL) { printf("Memory Allocation Error\n\n"); return; }
+
+		    for (i = 0; i < n; i++)
+		        for (j = 0; j < n; j++)
+		            bT[j * n + i] = b[i * n + j];
+
+		    for (i = 0; i < n; i++)
+		        for (j = 0; j < n; j++) {
+		            v4df_u acc = {0.0, 0.0, 0.0, 0.0};
+		            at = &a[i * n];
+		            bt = &bT[j * n];
+		            for (k = 0; k <= n - 4; k += 4, at += 4, bt += 4) {
+		                v4df_u va = *(v4df_u *)at;
+		                v4df_u vb = *(v4df_u *)bt;
+		                acc += va * vb;
+		            }
+		            double cij = acc[0] + acc[1] + acc[2] + acc[3];
+		            for (; k < n; k++, at++, bt++)
+		                cij += *at * *bt;
+		            c[i * n + j] = cij;
+		        }
+
+		    ALIGNED_FREE(bT);
+		}
+	\end{verbatim}
+\end{latin}
+
+این نسخه چهار عدد \lr{double} را در هر تکرار با یک ضرب برداری و یک جمع برداری
+(دو دستور، بدون \lr{FMA}) پردازش می‌کند و چون از بلوک‌بندی استفاده نمی‌کند،
+نقش یک \lr{baseline} ساده برای مقایسه با \lr{matrix\_mult\_vector} را دارد.
+این تابع روی هر دو معماری \lr{x86} (به \lr{AVX} ترجمه می‌شود) و \lr{ARM64}
+(به دو دستور \lr{NEON} ۱۲۸ بیتی ترجمه می‌شود) کامپایل و اجرا می‌شود.
+
+\subsection{نتایج}
+
+\begin{table}[H]
+	\centering
+	\caption{زمان اجرا و \lr{Speedup} نسبت به \lr{unroll\_8} --- سیستم آزمایشگاه (\lr{x86}, \lr{BS=64})}
+	\label{tab:vector_results}
+	\begin{tabular}{|l|c|c|c|}
+		\hline
+		\textbf{روش} & \textbf{\lr{n=1024}} & \textbf{\lr{n=2048}} & \textbf{\lr{n=4096}} \\
+		\hline
+		\lr{\texttt{cache\_friendly}}     & \lr{0.111 s} & \lr{0.954 s} & \lr{9.764 s} \\
+		\lr{\texttt{transpose\_vector}}   & \lr{0.161 s} & \lr{3.443 s} & \lr{23.387 s} \\
+		\lr{\texttt{vector} (\lr{AVX2+FMA})} & \lr{0.102 s} & \lr{0.943 s} & \lr{9.916 s} \\
+		\hline
+		\textbf{\lr{Speedup} \lr{vector} نسبت به \lr{cache\_friendly}}
+		& \lr{1.09$\times$} & \lr{1.01$\times$} & \lr{0.98$\times$} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+% -------------------------------------------------------
+%  Section 4: slide reference table
+% -------------------------------------------------------
+\section{جدول مرجع اسلاید درس}
+
+برای مقایسه‌ی الگوی نتایج با اسلایدهای درس، جدول مرجع زیر آورده شده
+است (واحد: ثانیه):
+
+\begin{table}[H]
+	\centering
+	\caption{جدول مرجع اسلاید درس (\lr{Slide 70})}
+	\label{tab:slide_reference}
+	\begin{tabular}{|l|c|c|}
+		\hline
+		\textbf{روش} & \textbf{\lr{n=2048}} & \textbf{\lr{n=4096}} \\
+		\hline
+		\lr{\texttt{index}}                        & \lr{51.19} & \lr{$>$400} \\
+		\lr{\texttt{transpose}}                     & \lr{5.41}  & \lr{38.40} \\
+		\lr{\texttt{unroll-4}}                      & \lr{4.57}  & \lr{34.06} \\
+		\lr{\texttt{vector}} (\lr{AVX2}, روی \lr{transpose}) & \lr{3.10}  & \lr{27.26} \\
+		\lr{\texttt{cache friendly} (\lr{blocked})} & \lr{3.70}  & \lr{29.92} \\
+		\hspace{1em}\lr{+ unroll-4}                 & \lr{1.91}  & \lr{16.7}  \\
+		\hspace{1em}\lr{+ vector}                   & \lr{0.81}  & \lr{8.13}  \\
+		\lr{\texttt{4x32}} (بلوک‌بندی + برداری بیشتر) & \lr{0.57}  & \lr{4.73}  \\
+		\lr{\texttt{omp'ed}}                        & \lr{0.12}  & \lr{0.88}  \\
+		\hline
+	\end{tabular}
+\end{table}
+
+نکته‌ی مهم این جدول: ردیف \lr{cache friendly} به‌تنهایی (\lr{3.70}/\lr{29.92})
+\textbf{کندتر} از ردیف \lr{vector} به‌تنهایی (\lr{3.10}/\lr{27.26}) است، اما
+ترکیب \lr{cache friendly + vector} (\lr{0.81}/\lr{8.13}) به‌مراتب بهتر از هر
+کدام به‌تنهایی است --- یعنی این دو بهینه‌سازی \textbf{مکمل} هم هستند، نه
+جایگزین. این الگو دقیقاً مشابه یافته‌ی فاز ۳ است (\lr{Transpose} و
+\lr{Unrolling} نیز مکمل بودند، نه جایگزین). انتظار می‌رود نسخه‌های این فاز
+(\lr{cache\_friendly} و \lr{cache\_friendly + vector}) همین رفتار را --- با
+ضرایب متفاوت بسته به سخت‌افزار --- نشان دهند.
+
+% -------------------------------------------------------
+%  Section 5: overall results
+% -------------------------------------------------------
+\section{نتایج کلی}
+
+\begin{table}[H]
+	\centering
+	\caption{جدول جامع نتایج فاز ۴ نسبت به \lr{unroll\_8} --- سیستم آزمایشگاه (\lr{x86})}
+	\label{tab:overall_results}
+	\begin{tabular}{|l|c|c|c|c|c|c|}
+		\hline
+		\multirow{2}{*}{\textbf{روش}}
+		& \multicolumn{2}{c|}{\textbf{\lr{n=1024}}}
+		& \multicolumn{2}{c|}{\textbf{\lr{n=2048}}}
+		& \multicolumn{2}{c|}{\textbf{\lr{n=4096}}} \\
+		\cline{2-7}
+		& زمان (s) & \lr{Speedup} & زمان (s) & \lr{Speedup} & زمان (s) & \lr{Speedup} \\
+		\hline
+		\lr{\texttt{unroll\_8}}         & \lr{0.160 s} & \lr{1.00$\times$} & \lr{2.948 s} & \lr{1.00$\times$} & \lr{23.360 s} & \lr{1.00$\times$} \\
+		\lr{\texttt{cache\_friendly}}   & \lr{0.111 s} & \lr{1.44$\times$} & \lr{0.954 s} & \lr{3.09$\times$} & \lr{9.764 s} & \lr{2.39$\times$} \\
+		\lr{\texttt{transpose\_vector}} & \lr{0.161 s} & \lr{0.99$\times$} & \lr{3.443 s} & \lr{0.86$\times$} & \lr{23.387 s} & \lr{1.00$\times$} \\
+		\cellcolor{bestcell}\lr{\texttt{vector} (\lr{AVX2+FMA})}
+		& \cellcolor{bestcell}\lr{0.102 s} & \cellcolor{bestcell}\lr{1.57$\times$}
+		& \cellcolor{bestcell}\lr{0.943 s} & \cellcolor{bestcell}\lr{3.13$\times$}
+		& \cellcolor{bestcell}\lr{9.916 s} & \cellcolor{bestcell}\lr{2.36$\times$} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\textit{مشخصات سیستم اجرا:} \lr{Intel Core Ultra 7 155H} (لینوکس \lr{Mint},
+\lr{gcc 13.3.0}, \lr{-O3 -mavx2 -mfma}). همه‌ی اجراها تک‌رشته‌ای و با
+\lr{\texttt{taskset -c 0}} روی یک هسته‌ی ثابت (\lr{core 0}) انجام شده‌اند تا
+از مداخله‌ی \lr{scheduler} در زمان‌سنجی جلوگیری شود.
+
+\begin{table}[H]
+	\centering
+	\caption{سلسله‌مراتب \lr{cache} پردازنده‌ی سیستم آزمایشگاه (\lr{Intel Core Ultra 7 155H})}
+	\label{tab:cache_hierarchy}
+	\begin{tabular}{|l|c|c|}
+		\hline
+		\textbf{سطح} & \textbf{اندازه} & \textbf{توضیح} \\
+		\hline
+		\lr{L1d} & \lr{48 KB / core} & اختصاصی هر هسته \\
+		\lr{L1i} & \lr{64 KB / core} & اختصاصی هر هسته \\
+		\lr{L2}  & \lr{2 MB / core} & اختصاصی هر هسته (\lr{unified}) \\
+		\lr{L3}  & \lr{24 MB} & مشترک بین هسته‌ها (\lr{shared}) \\
+		\hline
+	\end{tabular}
+\end{table}
+
+این اعداد برای تحلیل بخش بعد مهم‌اند: حجم بلوک \lr{bT} با \lr{BS=64} برابر
+$64 \times n \times 8$ بایت است، یعنی برای \lr{n=1024، 2048، 4096} به‌ترتیب
+$0.5$، $1$ و $2$ مگابایت --- در هر سه حالت در محدوده‌ی \lr{L2} (۲ مگابایتی)
+این پردازنده قرار می‌گیرد، که توضیح می‌دهد چرا \lr{Blocking} با \lr{BS=64}
+در هر سه اندازه مؤثر بوده است. همچنین حجم کامل \lr{bT}
+($n \times n \times 8$ بایت) برای \lr{n=2048} و \lr{n=4096} به‌ترتیب
+$\approx 32$ و $\approx 128$ مگابایت است --- بسیار بزرگ‌تر از \lr{L3}
+(۲۴ مگابایت)، که توجیه می‌کند چرا بدون بلوک‌بندی (\lr{\texttt{unroll\_8}})
+این دو اندازه به‌شدت کند هستند.
+
+\subsection{نحوه‌ی بازتولید نتایج روی سیستم \lr{x86} آزمایشگاه}
+
+برای بازتولید این جدول، کد روی یک سیستم \lr{x86} با \lr{AVX2}/\lr{FMA}
+(پردازنده‌های \lr{Intel}/\lr{AMD} نسل ۲۰۱۳ به بعد) با دستور زیر کامپایل و
+اجرا می‌شود:
+
+\begin{latin}
+	\begin{verbatim}
+		gcc -O3 -mavx2 -mfma -Wall -o matrix_mult_v2 matrix_mult_v2.c -lm
+		taskset -c 0 ./matrix_mult_v2
+	\end{verbatim}
+\end{latin}
+
+پس از وارد کردن یک مقدار اولیه برای \lr{n} (مثلاً \lr{1024}، که در این بخش
+استفاده نمی‌شود) و پاسخ \lr{n} به سؤالات مربوط به روش‌های قبلی، در پاسخ به
+سؤال \textit{«Do you want to run PH4 cache-friendly / vectorization
+experiments (y/n)?»} مقدار \lr{y} وارد شود. برنامه به‌صورت خودکار برای
+\lr{n=1024، 2048، 4096} هر چهار روش (\lr{unroll\_8}،
+\lr{cache\_friendly}، \lr{transpose\_vector}، \lr{vector}) را اجرا، صحت‌سنجی
+و زمان آن‌ها را در یک جدول چاپ می‌کند. \lr{\texttt{taskset -c 0}} برنامه را
+به یک هسته‌ی ثابت محدود می‌کند تا \lr{scheduler} سیستم‌عامل تأثیری بر
+زمان‌سنجی نداشته باشد.
+
+\textit{توضیح:} لپ‌تاپ شخصی نگارنده (\lr{Apple M2 Pro}, \lr{ARM64}) از
+\lr{AVX2} پشتیبانی نمی‌کند، بنابراین امکان اجرای کامل کد روی آن وجود نداشت.
+به همین دلیل، اجرای نهایی و اندازه‌گیری زمان‌ها روی یک سیستم \lr{x86}
+(لپ‌تاپ یکی از دوستان، \lr{Intel Core Ultra 7 155H}, لینوکس \lr{Mint}) با
+دستور بالا انجام شد. کد بدون هیچ هشداری (\lr{-Wall}) کامپایل شد و در هر سه
+اندازه و برای هر چهار روش، صحت‌سنجی نسبت به \lr{\texttt{unroll\_8}}
+\lr{PASS} بود.
+
+% -------------------------------------------------------
+%  Section 6: analysis
+% -------------------------------------------------------
+\section{تحلیل نتایج}
+
+\subsection{بلوک‌بندی (\lr{cache\_friendly}): بیشترین سهم بهبود}
+
+طبق جدول~\ref{tab:cache_friendly_results}، \lr{Blocking} به‌تنهایی
+\lr{Speedup} قابل‌توجهی نسبت به \lr{\texttt{unroll\_8}} ایجاد کرد:
+\lr{1.44$\times$} برای \lr{n=1024}، \lr{3.09$\times$} برای \lr{n=2048} و
+\lr{2.39$\times$} برای \lr{n=4096}. این روند با تحلیل بخش ب سازگار است:
+حجم \lr{bT} برای \lr{n=2048} و \lr{n=4096} به‌ترتیب $\approx 32$ و
+$\approx 128$ مگابایت است --- بسیار بزرگ‌تر از \lr{cache}های \lr{L2}/\lr{L3}،
+بنابراین بلوک‌بندی \lr{BS=64} ترافیک حافظه را به‌شدت کاهش داده و سود بزرگی
+آورده است. برای \lr{n=1024} ($\approx 8$ مگابایت)، بخشی از \lr{bT} از قبل در
+\lr{L3} جا می‌شود، به همین دلیل سود بلوک‌بندی کمتر (\lr{1.44$\times$}) است.
+کاهش نسبی \lr{Speedup} از \lr{n=2048} به \lr{n=4096} (از \lr{3.09} به
+\lr{2.39}) نیز می‌تواند ناشی از این باشد که در \lr{n=4096}، حتی بلوک
+\lr{BS$\times$n} ($64 \times 4096 \times 8 = 2$ مگابایت) به مرز ظرفیت
+\lr{cache}های میانی نزدیک می‌شود.
+
+\subsection{برداری‌سازی \lr{AVX2+FMA}: سود اضافی کم روی \lr{cache\_friendly}}
+
+طبق جدول~\ref{tab:vector_results}، \lr{\texttt{matrix\_mult\_vector}}
+نسبت به \lr{\texttt{cache\_friendly}} تنها \lr{1.09$\times$}،
+\lr{1.01$\times$} و حتی \lr{0.98$\times$} (یعنی کمی کندتر) برای
+\lr{n=1024، 2048، 4096} به‌دست آورد. به‌عبارت دیگر، \textbf{تقریباً تمام
+بهبود مشاهده‌شده در فاز ۴ از بلوک‌بندی آمده، نه از برداری‌سازی}. دلایل:
+
+\begin{itemize}
+	\item پس از حل مشکل حافظه با \lr{Blocking}، گلوگاه باقی‌مانده عمدتاً
+	\textbf{محاسباتی} است. کد اسکالر \lr{\texttt{cache\_friendly}} با ۸
+	\lr{accumulator} مستقل، روی پردازنده‌ای مثل \lr{Intel Core Ultra 7 155H}
+	(با چندین واحد \lr{FMA} و \lr{issue width} بالا) می‌تواند تقریباً به همان
+	نرخ عملیات اعشاری برسد که دو \lr{\_\_m256d} (۸ عدد \lr{double}) با
+	\lr{FMA} برداری به آن می‌رسند --- یعنی پردازنده از قبل نزدیک به اشباع
+	واحدهای \lr{FP} بوده است.
+	\item \lr{latency} عملیات \lr{\_mm256\_loadu\_pd}/\lr{\_mm256\_fmadd\_pd}
+	و به‌خصوص \lr{horizontal sum} (\lr{\texttt{hsum\_pd}}) برای هر عنصر
+	$(i,j)$ سربار اضافه دارند که بخشی از سود نظری \lr{SIMD} را خنثی می‌کند.
+	\item نتیجه‌ی $0.98\times$ در \lr{n=4096} نشان می‌دهد که در این اندازه،
+	سربار \lr{AVX2} (بارگذاری‌های \lr{unaligned}، \lr{hsum\_pd}) کمی بیشتر از
+	سود آن بوده است --- در محدوده‌ی نوسان اندازه‌گیری.
+\end{itemize}
+
+این نتیجه با جدول مرجع اسلاید (که \lr{cache friendly + vector} را به‌مراتب
+بهتر از \lr{cache friendly} تنها نشان می‌دهد، مثلاً $0.81$ در برابر $3.70$
+برای \lr{n=2048}) تفاوت دارد. تفاوت احتمالاً به دو عامل برمی‌گردد: (۱) پایه‌ی
+مقایسه‌ی اسلاید \lr{transpose}/\lr{unroll-4} است نه \lr{unroll\_8} --- یعنی
+کد اسکالر مرجع اسلاید از قبل کمتر بهینه بوده و فضای بیشتری برای سود \lr{SIMD}
+داشته است؛ و (۲) سخت‌افزار آزمایش‌شده در اینجا (نسل جدیدتر \lr{Intel}) واحدهای
+\lr{FMA} اسکالر/برداری قوی‌تری دارد که فاصله‌ی بین کد اسکالر و برداری را کم
+می‌کند.
+
+\subsection{\lr{transpose\_vector}: تأیید نقش \lr{Blocking}}
+
+طبق جدول~\ref{tab:vector_results}، \lr{\texttt{matrix\_mult\_transpose\_vector}}
+(بدون \lr{FMA} و بدون \lr{Blocking}) \lr{Speedup}ای نزدیک به \lr{1$\times$}
+دارد (\lr{0.99، 0.86، 1.00} برای \lr{n=1024، 2048، 4096}) --- یعنی عملاً با
+\lr{\texttt{unroll\_8}} برابر یا کمی کندتر است. این نتیجه به‌خوبی تأیید می‌کند
+که در این کد، \textbf{بهبود اصلی فاز ۴ از بلوک‌بندی (بند ب) می‌آید}، نه از
+صرفِ اضافه کردن دستورات برداری: \lr{\texttt{transpose\_vector}} هم بدون
+\lr{Blocking}، با همان مشکل بازخوانی کامل \lr{bT} روبه‌روست و سربار
+\lr{horizontal sum} بدون \lr{FMA} نیز جبران‌کننده‌ی آن نیست.
+
+% -------------------------------------------------------
+%  Section 7: conclusion
+% -------------------------------------------------------
+\section{نتیجه‌گیری}
+
+\textbf{۱. انتخاب پایه (الف):} \lr{\texttt{matrix\_mult\_unroll\_8}}،
+به‌عنوان بهترین نتیجه‌ی فاز ۳ (\lr{Transpose} + ۸ \lr{accumulator})، پایه‌ی
+فاز ۴ قرار گرفت.
+
+\textbf{۲. \lr{Cache-Friendly} (ب):} با بلوک‌بندی سطرهای \lr{bT} در گروه‌های
+\lr{BS=64}، حجم داده‌ی فعال در هر مرحله از $n \times n$ به $BS \times n$
+کاهش یافت و طبق تحلیل تئوریک، ترافیک خواندن \lr{bT} از حافظه تقریباً \lr{BS}
+برابر کاهش می‌یابد. صحت کد با مقایسه با \lr{\texttt{unroll\_8}} تأیید شد
+(\lr{PASS} در هر سه اندازه) و در عمل بزرگ‌ترین سهم \lr{Speedup} این فاز را
+رقم زد: \lr{1.44$\times$}، \lr{3.09$\times$} و \lr{2.39$\times$} برای
+\lr{n=1024، 2048، 4096} (جدول~\ref{tab:cache_friendly_results}).
+
+\textbf{۳. برداری‌سازی (پ):} دو نسخه پیاده‌سازی شد:
+\lr{\texttt{matrix\_mult\_vector}} (\lr{AVX2+FMA}، با \lr{Blocking}) و
+\lr{\texttt{matrix\_mult\_transpose\_vector}} (\lr{GNU Vector Extension}،
+بدون \lr{FMA}/\lr{Blocking}). نتایج روی سیستم آزمایشگاه
+(جدول~\ref{tab:overall_results}) نشان داد \lr{\texttt{transpose\_vector}}
+تقریباً معادل \lr{\texttt{unroll\_8}} است (\lr{Speedup} نزدیک به
+$1\times$)، و \lr{\texttt{matrix\_mult\_vector}} نسبت به
+\lr{\texttt{unroll\_8}} بهترین یا نزدیک به بهترین \lr{Speedup} را داشت
+(\lr{1.57$\times$}، \lr{3.13$\times$}، \lr{2.36$\times$}).
+
+\textbf{۴. سهم \lr{Blocking} در برابر \lr{Vectorization}:} برخلاف جدول
+مرجع اسلاید --- که در آن \lr{cache friendly + vector} به‌مراتب بهتر از
+\lr{cache friendly} تنهاست --- در نتایج این فاز، \lr{\texttt{matrix\_mult\_vector}}
+نسبت به \lr{\texttt{matrix\_mult\_cache\_friendly}} سود اضافی ناچیزی داشت
+(\lr{1.09$\times$}، \lr{1.01$\times$} و حتی \lr{0.98$\times$}). یعنی روی
+این سخت‌افزار، \textbf{تقریباً تمام \lr{Speedup} فاز ۴ از بلوک‌بندی (بند ب)
+آمده است}، و افزودن \lr{AVX2+FMA} (بند پ) سود کمی به همراه داشت --- زیرا کد
+اسکالر ۸-\lr{accumulator} روی این پردازنده‌ی نسل جدید از قبل تقریباً به
+ظرفیت واحدهای \lr{FP} نزدیک بوده است.
