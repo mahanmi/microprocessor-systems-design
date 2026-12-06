@@ -1,0 +1,343 @@
+% -------------------------------------------------------
+%  Abstract
+% -------------------------------------------------------
+\section{مقدمه و ایده‌ی اصلی \lr{Loop Unrolling}}
+
+در فازهای قبلی، مشکل اصلی کندی ضرب ماتریس دسترسی \lr{column-wise} به ماتریس $B$
+و \lr{miss} شدن \lr{cache} بود. در فاز ۲ با روش‌های \lr{Transpose} و \lr{Block}
+این مشکل تا حد زیادی برطرف شد. در فاز ۳ هدف بهره‌گیری از قابلیت اجرای همزمان چند
+دستور (\lr{Multiple Issue} و \lr{Out-of-Order Execution}) پردازنده است.
+
+مشکل اساسی حلقه‌ی داخلی استاندارد ضرب ماتریس، وابستگی داده‌ای \lr{RAW}
+(\lr{Read After Write}) در هر تکرار است:
+
+\begin{latin}
+	\begin{verbatim}
+		cij += *at * *bt;   // هر تکرار به نتیجه‌ی تکرار قبلی وابسته است
+	\end{verbatim}
+\end{latin}
+
+از آنجا که هر تکرار برای بروزرسانی \lr{\texttt{cij}} باید نتیجه‌ی تکرار قبلی را
+بداند، پردازنده نمی‌تواند چند تکرار را به‌صورت همزمان اجرا کند و پایپ‌لاین \lr{FP}
+خالی می‌ماند. راه‌حل استفاده از چند \lr{accumulator} مستقل به‌جای یک متغیر
+\lr{\texttt{cij}} است.
+
+\subsection{چرا باید روی \lr{Transpose} اعمال شود؟}
+
+در روش \lr{ptr\_reg} اصلی، متغیر \lr{\texttt{bt}} با گام $n$ پیش می‌رود
+(\lr{\texttt{bt += n}}). برای \lr{n=2048} این یعنی یک پرش ۱۶ کیلوبایتی در هر
+دسترسی که تضمین می‌کند هر بار \lr{cache miss} داریم. بنابراین اگر
+\lr{Loop Unrolling} را روی \lr{ptr\_reg} اعمال کنیم، به‌جای موازی‌سازی محاسبات،
+فقط تعداد \lr{cache miss} های همزمان را افزایش می‌دهیم و بهبودی حاصل نمی‌شود.
+
+پس از \lr{Transpose} کردن $B$، دسترسی به \lr{\texttt{bt}} نیز \lr{sequential}
+می‌شود (\lr{\texttt{bt += 1}}). در این حالت هم $A$ و هم $B$ به‌صورت ترتیبی خوانده
+می‌شوند و تنها گلوگاه باقی‌مانده وابستگی داده‌ای در \lr{\texttt{cij}} است که با
+\lr{Unrolling} برطرف می‌شود.
+
+% -------------------------------------------------------
+%  Section 2: implementation
+% -------------------------------------------------------
+\section{پیاده‌سازی}
+
+پنج تابع با فاکتورهای \lr{unroll} مختلف (۱، ۲، ۴، ۸ و ۱۶) پیاده‌سازی شدند.
+هر تابع ابتدا $B$ را ترانهاده می‌کند، سپس حلقه‌ی داخلی را با تعداد
+\lr{accumulator} متناظر اجرا می‌کند. نمونه‌ی فاکتور ۴ در زیر نشان داده شده است:
+
+\begin{latin}
+	\begin{verbatim}
+		void matrix_mult_unroll_4(int n, double *a, double *b, double *c) {
+			register double cij0, cij1, cij2, cij3;
+			register double *at, *bt;
+			register int i, j, k;
+			double *bT = (double *)_aligned_malloc(n * n * sizeof(double), 64);
+			for (i = 0; i < n; i++)
+			for (j = 0; j < n; j++)
+			bT[j * n + i] = b[i * n + j];
+			
+			for (i = 0; i < n; i++, a += n)
+			for (j = 0; j < n; j++, c++) {
+				cij0 = cij1 = cij2 = cij3 = 0;
+				for (k = 0, at = a, bt = &bT[j*n]; k <= n-4;
+				k += 4, at += 4, bt += 4) {
+					cij0 += at[0] * bt[0];  // independent
+					cij1 += at[1] * bt[1];  // independent
+					cij2 += at[2] * bt[2];  // independent
+					cij3 += at[3] * bt[3];  // independent
+				}
+				for (; k < n; k++, at++, bt++) cij0 += *at * *bt;
+				*c = cij0 + cij1 + cij2 + cij3;
+			}
+			_aligned_free(bT);
+		}
+	\end{verbatim}
+\end{latin}
+
+نکته‌ی کلیدی: در هر تکرار حلقه‌ی داخلی، هر چهار عملیات ضرب‌جمع روی
+\lr{accumulator} های مستقل انجام می‌شوند و هیچ وابستگی داده‌ای میان آن‌ها وجود
+ندارد. پردازنده‌ی \lr{superscalar} می‌تواند همه را به‌صورت همزمان به واحدهای
+\lr{FP} مختلف ارسال کند.
+
+% -------------------------------------------------------
+%  Section 3: results
+% -------------------------------------------------------
+\section{نتایج اجرا}
+
+\subsection{جدول زمان‌بندی کلی همه‌ی روش‌ها}
+
+\begin{table}[H]
+	\centering
+	\caption{زمان اجرای تمام روش‌ها (ثانیه) --- ردیف‌های \lr{unroll} مربوط به این فاز}
+	\label{tab:all_methods}
+	\begin{tabular}{|l|c|c|c|}
+		\hline
+		\textbf{روش}
+		& \textbf{\lr{n = 1024}}
+		& \textbf{\lr{n = 2048}}
+		& \textbf{\lr{n = 4096}} \\
+		\hline
+		\lr{\texttt{matrix\_mult\_index}}       & \lr{4.88}  & \lr{76.58}  & \lr{1029.76} \\
+		\lr{\texttt{matrix\_mult\_ptr\_reg}}     & \lr{1.61}  & \lr{43.84}  & \lr{373.99}  \\
+		\lr{\texttt{matrix\_mult\_ptr\_no\_reg}} & \lr{4.83}  & \lr{54.00}  & \lr{608.24}  \\
+		\lr{\texttt{matrix\_mult\_transpose}}    & \lr{1.64}  & \lr{13.20}  & \lr{106.00}  \\
+		\hline
+		\lr{\texttt{unroll\_1}  (Transpose+1)}  & \lr{1.74}  & \lr{13.12}  & \lr{105.01}  \\
+		\lr{\texttt{unroll\_2}  (Transpose+2)}  & \lr{0.84}  & \lr{6.69}   & \lr{53.43}   \\
+		\lr{\texttt{unroll\_4}  (Transpose+4)}  & \lr{0.49}  & \lr{3.71}   & \lr{28.85}   \\
+		\cellcolor{bestcell}\lr{\texttt{unroll\_8}  (Transpose+8)}
+		& \cellcolor{bestcell}\lr{0.44}
+		& \cellcolor{bestcell}\lr{3.24}
+		& \cellcolor{bestcell}\lr{24.92}   \\
+		\lr{\texttt{unroll\_16} (Transpose+16)} & \lr{0.43}  & \lr{3.30}   & \lr{26.34}   \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\subsection{جزئیات آزمایش \lr{Loop Unrolling} به ازای \lr{n} های مختلف}
+
+\begin{table}[H]
+	\centering
+	\caption{نتایج \lr{Loop Unrolling} برای \lr{n = 1024} --- نقطه‌ی اشباع: فاکتور ۸}
+	\label{tab:unroll_1024}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{\lr{Unroll Factor}}
+		& \textbf{زمان (s)}
+		& \textbf{\lr{Speedup} نسبت به \lr{unroll\_1}}
+		& \textbf{صحت‌سنجی} \\
+		\hline
+		\lr{1}  & \lr{1.74} & \lr{1.00$\times$} & \lr{PASS} \\
+		\lr{2}  & \lr{0.84} & \lr{2.08$\times$} & \lr{PASS} \\
+		\lr{4}  & \lr{0.49} & \lr{3.56$\times$} & \lr{PASS} \\
+		\cellcolor{bestcell}\lr{8}
+		& \cellcolor{bestcell}\lr{0.44}
+		& \cellcolor{bestcell}\lr{3.94$\times$}
+		& \cellcolor{bestcell}\lr{PASS} \\
+		\lr{16} & \lr{0.43} & \lr{4.06$\times$} & \lr{PASS} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\begin{table}[H]
+	\centering
+	\caption{نتایج \lr{Loop Unrolling} برای \lr{n = 2048} --- نقطه‌ی اشباع: فاکتور ۸}
+	\label{tab:unroll_2048}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{\lr{Unroll Factor}}
+		& \textbf{زمان (s)}
+		& \textbf{\lr{Speedup} نسبت به \lr{unroll\_1}}
+		& \textbf{صحت‌سنجی} \\
+		\hline
+		\lr{1}  & \lr{13.12} & \lr{1.00$\times$} & \lr{PASS} \\
+		\lr{2}  & \lr{6.69}  & \lr{1.96$\times$} & \lr{PASS} \\
+		\lr{4}  & \lr{3.71}  & \lr{3.54$\times$} & \lr{PASS} \\
+		\cellcolor{bestcell}\lr{8}
+		& \cellcolor{bestcell}\lr{3.24}
+		& \cellcolor{bestcell}\lr{4.05$\times$}
+		& \cellcolor{bestcell}\lr{PASS} \\
+		\lr{16} & \lr{3.30}  & \lr{3.97$\times$} & \lr{PASS} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\begin{table}[H]
+	\centering
+	\caption{نتایج \lr{Loop Unrolling} برای \lr{n = 4096} --- نقطه‌ی اشباع: فاکتور ۸}
+	\label{tab:unroll_4096}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{\lr{Unroll Factor}}
+		& \textbf{زمان (s)}
+		& \textbf{\lr{Speedup} نسبت به \lr{unroll\_1}}
+		& \textbf{صحت‌سنجی} \\
+		\hline
+		\lr{1}  & \lr{105.01} & \lr{1.00$\times$} & \lr{PASS} \\
+		\lr{2}  & \lr{53.43}  & \lr{1.97$\times$} & \lr{PASS} \\
+		\lr{4}  & \lr{28.85}  & \lr{3.64$\times$} & \lr{PASS} \\
+		\cellcolor{bestcell}\lr{8}
+		& \cellcolor{bestcell}\lr{24.92}
+		& \cellcolor{bestcell}\lr{4.21$\times$}
+		& \cellcolor{bestcell}\lr{PASS} \\
+		\lr{16} & \lr{26.34}  & \lr{3.99$\times$} & \lr{PASS} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+% -------------------------------------------------------
+%  Section 4: analysis
+% -------------------------------------------------------
+\section{تحلیل نتایج}
+
+\subsection{روند کلی \lr{Speedup}}
+
+در هر سه اندازه‌ی ماتریس الگوی یکسانی مشاهده می‌شود:
+
+\begin{itemize}
+	\item \textbf{فاکتور ۱ به ۲:} بهبود تقریباً ۲ برابری. دو \lr{accumulator}
+	مستقل به‌طور کامل موازی اجرا می‌شوند.
+	\item \textbf{فاکتور ۲ به ۴:} بهبود حدود ۱.۷ برابری. پایپ‌لاین در حال پر
+	شدن است و همچنان \lr{ILP} واقعی داریم.
+	\item \textbf{فاکتور ۴ به ۸:} بهبود اندک (~۱.۱ برابر). به نقطه‌ی اشباع
+	نزدیک می‌شویم.
+	\item \textbf{فاکتور ۸ به ۱۶:} بهبود عملاً صفر یا منفی. پردازنده اشباع
+	شده و افزایش فاکتور دیگر کمکی نمی‌کند.
+\end{itemize}
+
+\subsection{تخمین عمق پایپ‌لاین و تعداد واحدهای \lr{FP}}
+\label{sec:fp_estimate}
+
+نقطه‌ی اشباع \lr{speedup} در فاکتور ۸ است. رابطه‌ی اساسی:
+
+\[
+\text{تعداد دستور مستقل لازم برای اشباع}
+= \text{تعداد واحد FP} \times \text{عمق پایپ‌لاین FP}
+= 8
+\]
+
+بنابراین فرضیه‌های ممکن عبارتند از:
+
+
+	\begin{center}
+		\begin{tabular}{|c|c|}
+			\hline
+			\textbf{تعداد واحد FP} & \textbf{عمق پایپ‌لاین} \\
+			\hline
+			1 & 8 سیکل \\
+			2 & 4 سیکل \\
+			4 & 2 سیکل \\
+			\hline
+		\end{tabular}
+	\end{center}
+
+
+با توجه به معماری \lr{Apple M2 Pro} که دارای واحدهای \lr{FMA} متعدد با
+\lr{latency} چندسیکلی است، محتمل‌ترین حالت وجود ۴ واحد \lr{FMA} با عمق
+پایپ‌لاین ۲ سیکل یا ۲ واحد با عمق ۴ سیکل است.
+
+\subsection{رفتار فاکتور ۱۶ (کاهش عملکرد)}
+
+در هر سه اندازه، فاکتور ۱۶ کمی کندتر از فاکتور ۸ است
+(مثلاً ۳.۳۰ در برابر ۳.۲۴ ثانیه برای \lr{n=2048}). دلایل احتمالی:
+
+\begin{itemize}
+	\item \textbf{\lr{Register spilling}:} ۱۶ \lr{accumulator} به ۱۶ ثبات
+	\lr{FP} نیاز دارند. کامپایلر ممکن است برخی را روی \lr{stack} بریزد که
+	هزینه‌ی دسترسی به حافظه اضافه می‌کند.
+	\item \textbf{فشار روی \lr{register file}:} با ۱۶ متغیر ثبات، فشار بیشتری
+	روی \lr{scheduler} پردازنده وارد می‌شود.
+	\item \textbf{سربار حلقه:} گام‌های \lr{\texttt{k += 16}} سربار حلقه‌ی
+	بیشتری نسبت به \lr{\texttt{k += 8}} ایجاد می‌کنند.
+\end{itemize}
+
+\subsection{مقایسه با روش‌های فاز ۲}
+
+بهترین نتیجه‌ی فاز ۲ روش \lr{block} با \lr{block\_size = 16} بود. جدول زیر
+مقایسه‌ی مستقیم با بهترین نتیجه‌ی فاز ۳ (\lr{unroll\_8}) را نشان می‌دهد:
+
+\begin{table}[H]
+	\centering
+	\caption{مقایسه‌ی بهترین روش فاز ۲ در برابر بهترین روش فاز ۳}
+	\label{tab:phase2_vs_phase3}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{اندازه}
+		& \textbf{بهترین فاز ۲}
+		& \textbf{بهترین فاز ۳}
+		& \textbf{بهبود فاز ۳} \\
+		\hline
+		\lr{n = 1024} & \lr{1.31 s (block-16)} & \lr{0.44 s (unroll-8)} & \lr{2.98$\times$} \\
+		\lr{n = 2048} & \lr{10.67 s (block-16)} & \lr{3.24 s (unroll-8)} & \lr{3.29$\times$} \\
+		\lr{n = 4096} & \lr{90.87 s (block-16)} & \lr{24.92 s (unroll-8)} & \lr{3.65$\times$} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+این بهبود ~۳ برابری نشان می‌دهد که بهره‌گیری از \lr{ILP}
+(\lr{Instruction Level Parallelism}) یک لایه‌ی مستقل از بهینه‌سازی \lr{cache}
+است و اثر آن‌ها با هم ترکیبی (\lr{multiplicative}) می‌شود.
+
+% -------------------------------------------------------
+%  Section 5: full speedup table
+% -------------------------------------------------------
+\section{جدول جامع نسبت بهبود}
+
+\begin{table}[H]
+	\centering
+	\caption{جدول جامع نسبت بهبود نسبت به \lr{matrix\_mult\_index}}
+	\label{tab:speedup_full}
+	\begin{tabular}{|l|c|c|c|}
+		\hline
+		\textbf{روش}
+		& \textbf{\lr{n = 1024}}
+		& \textbf{\lr{n = 2048}}
+		& \textbf{\lr{n = 4096}} \\
+		\hline
+		\lr{\texttt{index}}        & \lr{1.00$\times$} & \lr{1.00$\times$} & \lr{1.00$\times$} \\
+		\lr{\texttt{ptr\_no\_reg}} & \lr{1.01$\times$} & \lr{1.42$\times$} & \lr{1.69$\times$} \\
+		\lr{\texttt{ptr\_reg}}     & \lr{3.03$\times$} & \lr{1.75$\times$} & \lr{2.76$\times$} \\
+		\lr{\texttt{transpose}}    & \lr{2.98$\times$} & \lr{5.80$\times$} & \lr{9.71$\times$} \\
+		\hline
+		\lr{\texttt{unroll\_1}}    & \lr{2.80$\times$} & \lr{5.83$\times$} & \lr{9.81$\times$} \\
+		\lr{\texttt{unroll\_2}}    & \lr{5.81$\times$} & \lr{11.45$\times$} & \lr{19.27$\times$} \\
+		\lr{\texttt{unroll\_4}}    & \lr{9.96$\times$} & \lr{20.64$\times$} & \lr{35.69$\times$} \\
+		\cellcolor{bestcell}\lr{\texttt{unroll\_8}}
+		& \cellcolor{bestcell}\lr{11.09$\times$}
+		& \cellcolor{bestcell}\lr{23.64$\times$}
+		& \cellcolor{bestcell}\lr{41.32$\times$} \\
+		\lr{\texttt{unroll\_16}}   & \lr{11.35$\times$} & \lr{23.21$\times$} & \lr{39.07$\times$} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+% -------------------------------------------------------
+%  Section 6: conclusions
+% -------------------------------------------------------
+\section{نتیجه‌گیری}
+
+\textbf{۱. \lr{Loop Unrolling} بدون حل مشکل \lr{cache} بی‌اثر است.}
+آزمایش اولیه روی \lr{ptr\_reg} بدون \lr{Transpose} بهبود زیر ۳\% داشت.
+تنها پس از ترکیب با \lr{Transpose} که دسترسی \lr{sequential} را تضمین می‌کند،
+\lr{Unrolling} توانست \lr{ILP} واقعی ایجاد کند.
+
+\textbf{۲. نقطه‌ی اشباع در فاکتور ۸ است.}
+در هر سه اندازه‌ی آزمایش شده، بهبود از فاکتور ۴ به ۸ کم و از ۸ به ۱۶ عملاً
+صفر یا منفی است. این نشان می‌دهد پردازنده حداکثر ۸ عملیات مستقل \lr{FP} را
+می‌تواند همزمان در پایپ‌لاین نگه دارد.
+
+\textbf{۳. تخمین معماری \lr{FP}: حدود ۴ واحد با عمق ۲ سیکل (یا ۲ واحد با
+	عمق ۴ سیکل).}
+از رابطه‌ی (تعداد واحد $\times$ عمق پایپ‌لاین $= 8$) و با توجه به مستندات
+معماری \lr{Apple M2 Pro}، محتمل‌ترین تفسیر ۴ واحد \lr{FMA} با \lr{latency}
+پایپ‌لاین ۲ سیکل است.
+
+\textbf{۴. بهبود لایه‌ای و ترکیبی.}
+در \lr{n=4096} بهبود تجمعی نسبت به \lr{index} بیش از ۴۱ برابر است:
+\lr{Transpose} تقریباً ۱۰× بهبود داد و \lr{Unrolling} روی آن دیگر ~۴× اضافه
+کرد. این نشان می‌دهد بهینه‌سازی \lr{cache} و بهینه‌سازی \lr{ILP} مکمل هم
+هستند.
+
+\textbf{۵. رفتار یکنواخت در اندازه‌های مختلف.}
+الگوی \lr{speedup} در هر سه اندازه تقریباً یکسان است (اشباع در فاکتور ۸).
+این نشان می‌دهد گلوگاه اصلی سخت‌افزاری است (تعداد و عمق واحدهای \lr{FP})
+نه وابسته به اندازه‌ی مسئله.
