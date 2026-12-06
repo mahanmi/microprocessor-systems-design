@@ -1,0 +1,79 @@
+Input size of matrix, n = 
+seed = 1784092513
+
+
+Do you want to run matrix_mult_index (y/n)? 
+
+Do you want to run matrix_mult_ptr_reg (y/n)? 
+
+Do you want to run matrix_mult_ptr_no_reg (y/n)? 
+
+Do you want to run matrix_mult_transpose (y/n)? 
+
+Do you want to run matrix_mult_block (y/n)? 
+
+Do you want to run unrolling experiments (y/n)? 
+
+Do you want to run PH4 cache-friendly / vectorization experiments (y/n)? 
+
+Do you want to run PH4-extra 4x32 optimization experiments (y/n)? 
+  x86 build: professor's 4x32 kernel (faithful port) vs x86-side variants.
+  Warming up (binary translation + allocation)...
+
+
+  === PH4-extra x86 Results (n=1024, seed=1784092513, min of 3 runs) ===
+  Method               |   Time (s) | vs 4x32_ported | vs unroll_8 | Result
+  ---------------------|------------|----------------|-------------|-------
+  unroll_8             |      0.687 |              - |      1.00x  | REF
+  4x32_ported (base)   |      0.183 |          1.00x |       3.76x | PASS
+  4x32_no_prefetch     |      0.178 |          1.03x |       3.86x | PASS
+  4x32_kblock256       |      0.167 |          1.10x |       4.12x | PASS
+  opt_4x8              |      0.184 |          0.99x |       3.73x | PASS
+  opt_2x16             |      0.184 |          1.00x |       3.74x | PASS
+  opt_4x12             |      0.189 |          0.97x |       3.64x | PASS
+
+  best x86-side variant vs professor 4x32: 4x32_kblock256 = 1.10x
+
+
+  === PH4-extra x86 Results (n=2048, seed=1784092518, min of 3 runs) ===
+  Method               |   Time (s) | vs 4x32_ported | vs unroll_8 | Result
+  ---------------------|------------|----------------|-------------|-------
+  unroll_8             |      5.610 |              - |      1.00x  | REF
+  4x32_ported (base)   |      1.448 |          1.00x |       3.87x | PASS
+  4x32_no_prefetch     |      1.410 |          1.03x |       3.98x | PASS
+  4x32_kblock256       |      1.387 |          1.04x |       4.05x | PASS
+  opt_4x8              |      1.486 |          0.97x |       3.78x | PASS
+  opt_2x16             |      1.448 |          1.00x |       3.87x | PASS
+  opt_4x12             |      1.503 |          0.96x |       3.73x | PASS
+
+  best x86-side variant vs professor 4x32: 4x32_kblock256 = 1.04x
+
+
+  === PH4-extra x86 Results (n=4096, seed=1784092551, min of 3 runs) ===
+  Method               |   Time (s) | vs 4x32_ported | vs unroll_8 | Result
+  ---------------------|------------|----------------|-------------|-------
+  unroll_8             |     45.085 |              - |      1.00x  | REF
+  4x32_ported (base)   |     11.503 |          1.00x |       3.92x | PASS
+  4x32_no_prefetch     |     11.217 |          1.03x |       4.02x | PASS
+  4x32_kblock256       |     11.256 |          1.02x |       4.01x | PASS
+  opt_4x8              |     11.815 |          0.97x |       3.82x | PASS
+  opt_2x16             |     11.714 |          0.98x |       3.85x | PASS
+  opt_4x12             |     11.922 |          0.96x |       3.78x | PASS
+
+  best x86-side variant vs professor 4x32: 4x32_no_prefetch = 1.03x
+
+  NOTE: the PH4-extra optimized kernel is the native arm64 build's
+        matrix_mult_vector_neon_4x8 - run ./run_extra.sh for the
+        combined comparison against 4x32_ported above.
+
+
+
+End Of Execution
+
+
+
+No Compare due to No Reference or No Data.
+
+
+
+Do you want to continue (y/n)? 

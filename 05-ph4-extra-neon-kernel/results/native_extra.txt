@@ -1,0 +1,54 @@
+Input size of matrix, n = 
+seed = 1784092804
+
+
+Do you want to run matrix_mult_index (y/n)? 
+
+Do you want to run matrix_mult_ptr_reg (y/n)? 
+
+Do you want to run matrix_mult_ptr_no_reg (y/n)? 
+
+Do you want to run matrix_mult_transpose (y/n)? 
+
+Do you want to run matrix_mult_block (y/n)? 
+
+Do you want to run unrolling experiments (y/n)? 
+
+Do you want to run PH4 cache-friendly / vectorization experiments (y/n)? 
+
+Do you want to run PH4-extra 4x32 optimization experiments (y/n)? 
+  Native arm64 build: NEON reimplementation of the 4x32 kernel.
+  Compare against 4x32_ported from the x86 (Rosetta) build - ./run_extra.sh does this.
+
+
+  === PH4-extra native Results (n=1024, seed=1784092804, min of 3 runs) ===
+  Method               |   Time (s) |   GFLOP/s | vs unroll_8 | Result
+  ---------------------|------------|-----------|-------------|-------
+  unroll_8             |      0.169 |      12.7 |      1.00x  | REF
+  neon_4x8             |      0.043 |      49.4 |       3.89x | PASS
+
+
+  === PH4-extra native Results (n=2048, seed=1784092805, min of 3 runs) ===
+  Method               |   Time (s) |   GFLOP/s | vs unroll_8 | Result
+  ---------------------|------------|-----------|-------------|-------
+  unroll_8             |      1.375 |      12.5 |      1.00x  | REF
+  neon_4x8             |      0.370 |      46.5 |       3.72x | PASS
+
+
+  === PH4-extra native Results (n=4096, seed=1784092808, min of 3 runs) ===
+  Method               |   Time (s) |   GFLOP/s | vs unroll_8 | Result
+  ---------------------|------------|-----------|-------------|-------
+  unroll_8             |     10.978 |      12.5 |      1.00x  | REF
+  neon_4x8             |      2.995 |      45.9 |       3.67x | PASS
+
+
+
+End Of Execution
+
+
+
+No Compare due to No Reference or No Data.
+
+
+
+Do you want to continue (y/n)? 
