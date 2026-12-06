@@ -1,0 +1,352 @@
+%  Final report (English). Compile: xelatex -shell-escape main.tex (twice)
+
+\documentclass[a4paper,11pt]{article}
+
+% -------------------- Assignment Info --------------------
+\newcommand{\StudentName}{Mahan Majlesi}
+\newcommand{\StudentID}{402170516}
+\newcommand{\CourseName}{Microprocessor Systems Design}
+\newcommand{\CourseProfessor}{Dr. Movahhedin}
+\newcommand{\AssignmentTitle}{Final Report: Semester Roadmap}
+\newcommand{\AssignmentDate}{\today}
+\newcommand{\University}{Sharif University of Technology}
+\newcommand{\Department}{Department of Electrical Engineering}
+
+% -------------------- Packages --------------------
+\usepackage{fontspec}
+\setmainfont{Times New Roman}
+\usepackage{amssymb,amsmath}
+\usepackage{graphicx}
+\usepackage[margin=2.2cm,headheight=14pt]{geometry}
+\usepackage{booktabs,array}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage[colorlinks,linkcolor=blue,urlcolor=blue]{hyperref}
+\usepackage[cache=false]{minted}
+
+\linespread{1.15}
+\setlength{\parskip}{0.4em}
+\setlength{\parindent}{0pt}
+\setlist{itemsep=0.2em,topsep=0.3em}
+\renewcommand{\arraystretch}{1.3}
+
+\setminted{fontsize=\footnotesize,frame=lines,framesep=6pt,breaklines,style=friendly,bgcolor=black!3}
+
+% -------------------- Look --------------------
+\definecolor{accent}{HTML}{1F4E79}
+\titleformat{\section}{\large\bfseries\color{accent}}{}{0pt}{}[\vspace{-0.9em}{\color{accent}\rule{\linewidth}{0.6pt}}]
+\titleformat{\subsection}{\normalsize\bfseries}{}{0pt}{}
+\titlespacing*{\section}{0pt}{1.2em}{0.6em}
+\titlespacing*{\subsection}{0pt}{0.8em}{0.3em}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small \CourseName}
+\fancyhead[R]{\small \StudentName\ -- \StudentID}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\newcommand{\code}[1]{{\small\texttt{#1}}}
+\newcommand{\x}{$\times$}
+
+\newcommand{\AssignmentHeader}{%
+  \thispagestyle{empty}%
+  \begin{minipage}[c]{0.15\linewidth}
+    \includegraphics[width=\linewidth]{logo.png}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.8\linewidth}
+    {\small \University\ -- \Department}\\[0.2em]
+    {\Large\bfseries\color{accent} \AssignmentTitle}\\[0.3em]
+    \begin{tabular}{@{}ll@{\hspace{2em}}ll@{}}
+      Name: & \textbf{\StudentName} & Student ID: & \textbf{\StudentID}\\
+      Course: & \textbf{\CourseName} & Instructor: & \textbf{\CourseProfessor}\\
+      Semester: & Spring 2025--2026 & Date: & \AssignmentDate \\
+    \end{tabular}
+  \end{minipage}
+  \par\vspace{0.5em}{\color{accent}\rule{\linewidth}{1.2pt}}\par\vspace{0.5em}%
+}
+
+\begin{document}
+\AssignmentHeader
+
+\section{Overview}
+
+The semester followed a single workload, dense \code{double} matrix multiplication $C=A\times B$ with $O(n^3)$ work, through five phases. Each phase kept the previous phase's program and added one hardware-aware idea: register use, cache-friendly access, instruction-level parallelism, SIMD, and finally multiple cores. The final exam applied the same ideas (SIMD, inline assembly, OpenMP) to two different numerical kernels.
+
+The code lives in a single public repository, one folder per phase: \href{https://github.com/mahanmi/microprocessor-systems-design}{github.com/mahanmi/microprocessor-systems-design}. Every phase has its own Persian report; this document is the English summary of the whole path and of why each step followed from the previous one.
+
+\subsection{Roadmap at a glance}
+\begin{center}
+\small
+\begin{tabular}{@{}l p{4.2cm} p{6.6cm}@{}}
+\toprule
+Phase & Idea & Main finding \\
+\midrule
+PH1 & Naive, pointer, \code{register} loops & Keeping the accumulator in a register gives about 3\x; the column-wise walk over $B$ remains the real problem \\
+PH2 & Transpose $B$; cache blocking & Memory layout matters far more than register tricks: up to 12\x\ over naive at $n=4096$ \\
+PH3 & Unroll 1--16 on the transposed kernel & Speed-up saturates at 8 accumulators (about 4\x\ over \code{unroll\_1}) \\
+PH4 & Blocking over $B^T$ rows; AVX2+FMA; GNU vectors & Blocking gave most of the gain; explicit SIMD added little on top of it \\
+PH4-extra & Port a 4$\times$32 AVX2 kernel; NEON version & Native NEON kernel measured against the ported x86 kernel run under Rosetta 2 \\
+PH5 & OpenMP on the blocked/vector kernels & Near-linear scaling to 4 threads; blocking matters more as thread count grows \\
+Exam Q1 & $\ln 2$ series, $-$O0, inline asm & About 33\x\ over the scalar reference after a long sequence of attempts \\
+Exam Q2 & Taylor-series $e^x$, AVX2 + OpenMP & Horner form avoids subnormal floats; about 330\x\ over the reference \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Method and systems}
+All benchmarks are a single interactive C program (\code{matrix\_mult\_v2.c}) that asks for $n$ and for which variants to run, fills the matrices with pseudo-random values, runs each variant, and times it with \code{clock()} (OpenMP wall time in PH5). From PH3 on, results are checked against a reference variant and reported as PASS/FAIL. Matrices are 64-byte aligned (cache-line size).
+
+\begin{center}
+\small
+\begin{tabular}{@{}l p{11.2cm}@{}}
+\toprule
+Phases & System (as stated in the corresponding report) \\
+\midrule
+PH1--PH3 & Apple M2 Pro, 10 cores; L1d 128\,KB per P-core, L2 shared, 24\,MB system-level cache \\
+PH4 & Intel Core Ultra 7 155H, Linux, gcc 13.3.0, \code{-O3 -mavx2 -mfma}, pinned to one core (\code{taskset -c 0}); the M2 Pro has no AVX2, so the lab x86 machine was used \\
+PH4-extra & Apple M2 Pro: x86 build under Rosetta 2 vs native arm64 build (clang) \\
+PH5 & Windows 11 virtual machine (8 vCPUs, MinGW-w64 gcc 13.2.0, AVX2+FMA) and the native M2 Pro (10 cores, Homebrew gcc 16.1.0) \\
+Exam & x86 with AVX2/FMA, gcc 13.2.0 (MSYS2) for Q2; \code{-O0 -mavx2 -mfma} for Q1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Absolute times are therefore \emph{not} comparable across phases; only ratios within a phase are meaningful.
+
+\section{PH1: Baselines}
+
+\textbf{Question.} How much do pointer arithmetic and the \code{register} keyword change a plain triple loop?
+
+\textbf{Implementations.} \code{matrix\_mult\_index} (indexed), \code{matrix\_mult\_ptr\_reg} (pointers, \code{register} on the accumulator, pointers and indices) and \code{matrix\_mult\_ptr\_no\_reg} (identical without \code{register}).
+
+\textbf{Results} (seconds):
+\begin{center}
+\begin{tabular}{lccccc}
+\toprule
+$n$ & 128 & 256 & 512 & 1024 & 2048 \\
+\midrule
+\code{index}      & 0.09 & 0.10 & 0.83 & 4.95 & 78.29 \\
+\code{ptr\_reg}   & 0.01 & 0.05 & 0.21 & 1.63 & 41.25 \\
+\code{ptr\_no\_reg} & 0.02 & 0.11 & 0.62 & 4.79 & 53.38 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Take-aways.} The accumulator \code{cij} is read and written $n$ times per output element; keeping it in a register removes that memory traffic, which explains \code{ptr\_reg}. Without optimization flags the compiler keeps locals on the stack, so \code{ptr\_no\_reg} gains little over \code{index}. For large $n$ the time grows by more than the ideal $8\times$ per doubling, because the inner loop reads $B$ column by column in a row-major layout, so almost every access touches a new cache line. This observation drives the next phase.
+
+\section{PH2: Transpose and Cache Blocking}
+
+\textbf{Idea.} Make the inner loop read both operands sequentially. \code{matrix\_mult\_transpose} first builds $B^T$ (an $O(n^2)$ cost against $O(n^3)$ work) so that $c_{ij}=\sum_k a_{ik}b^T_{jk}$ walks two rows. \code{matrix\_mult\_block} additionally tiles the loops so the working blocks stay in L1 (3 blocks of $b\times b$ doubles; $b=64$ is 96\,KB, about 75\% of a 128\,KB L1d).
+
+\textbf{Results} (seconds, block size 64):
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+ & $n=1024$ & $n=2048$ & $n=4096$ \\
+\midrule
+\code{index}        & 5.00 & 85.86 & 1066.08 \\
+\code{ptr\_no\_reg} & 5.31 & 56.75 & 621.26 \\
+\code{ptr\_reg}     & 1.66 & 45.77 & 365.59 \\
+\code{transpose}    & 1.65 & 13.42 & 107.12 \\
+\code{block} (64)   & 1.41 & 11.66 & 88.04 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Relative to \code{index}, \code{block(64)} is 3.55\x, 7.36\x\ and 12.11\x\ faster for the three sizes, so the benefit of cache awareness grows with $n$. Transpose alone gives 3.41\x\ over \code{ptr\_reg} at both $n=2048$ and $n=4096$, a constant ratio consistent with both sizes being memory-bound (three $4096^2$ matrices are about 384\,MB, far beyond the caches).
+
+\textbf{Block size.} Sizes 16, 64 and 128 were compared. Block 16 was best at $n\le 2048$ (1.31\,s and 10.67\,s), block 64 at $n=4096$ (88.04\,s against 90.87\,s), and block 128, whose three blocks (384\,KB) overflow L1, was the worst at every size. Growth from $n=2048$ to $4096$ was 7.55\x\ for block 64, close to the ideal 8\x, versus 12.4\x\ for the naive loop.
+
+\textbf{Lesson.} Algorithmic memory-layout changes dominate low-level tweaks: about 12\x\ here against about 3\x\ from \code{register}.
+
+\section{PH3: Loop Unrolling}
+
+\textbf{Idea.} The transposed kernel is a long dependency chain through one accumulator. Unrolling the $k$ loop into $u$ independent accumulators (\code{matrix\_mult\_unroll\_1/2/4/8/16}) lets the out-of-order core overlap several floating-point operations.
+
+\textbf{Results} (seconds, same run for all rows):
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+ & $n=1024$ & $n=2048$ & $n=4096$ \\
+\midrule
+\code{index}       & 4.88 & 76.58 & 1029.76 \\
+\code{transpose}   & 1.64 & 13.20 & 106.00 \\
+\code{unroll\_1}   & 1.74 & 13.12 & 105.01 \\
+\code{unroll\_2}   & 0.84 & 6.69 & 53.43 \\
+\code{unroll\_4}   & 0.49 & 3.71 & 28.85 \\
+\code{unroll\_8}   & 0.44 & 3.24 & 24.92 \\
+\code{unroll\_16}  & 0.43 & 3.30 & 26.34 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Against \code{index}, \code{unroll\_8} is 11.1\x, 23.6\x\ and 41.3\x\ faster; against \code{unroll\_1} it is about 4\x\ at all sizes. All variants passed the correctness check.
+
+\textbf{Analysis.} The gain stops at 8 accumulators. If speed-up saturates when the number of independent operations equals (FP units)\x(pipeline depth), the product is about 8. Plausible splits are 4 units of depth 2 or 2 units of depth 4, in line with the FMA resources of the M2 Pro; this is an inference from the trend, not a measured value. Factor 16 was slightly slower than 8 at $n=2048$ and $4096$ (3.30\,s vs 3.24\,s, 26.34\,s vs 24.92\,s). Likely causes are register pressure and spilling, and extra loop overhead. \code{unroll\_8} became the baseline for the following phases.
+
+\section{PH4: Blocking over $B^T$ and Vectorization}
+
+\textbf{Plan.} (a) take \code{unroll\_8} as the base, (b) make it cache-friendly, (c) vectorize.
+
+\textbf{Cache-friendly version.} With \code{unroll\_8}, every row $i$ of $A$ re-reads the whole of $B^T$ ($n^2$ doubles: about 32\,MB at $n=2048$ and 128\,MB at $n=4096$). \code{matrix\_mult\_cache\_friendly} instead processes $B^T$ in groups of $BS=64$ rows and sweeps all rows of $A$ over each group, so the live data per step drops from $n\times n$ to $BS\times n$ (0.5, 1 and 2\,MB for $n=1024$, 2048, 4096), which fits the 2\,MB per-core L2 of the lab CPU.
+
+\textbf{Vectorized versions.}
+\begin{itemize}
+  \item \code{matrix\_mult\_vector}: AVX2 intrinsics with FMA, two 256-bit accumulators over the blocked kernel, then a horizontal sum (\code{hsum\_pd}) per output element. Compiled only when AVX2 and FMA are available.
+  \item \code{matrix\_mult\_transpose\_vector}: GNU C vector extensions on the unblocked transposed kernel, without FMA. This isolates what vectorization alone does without blocking.
+\end{itemize}
+
+\textbf{Results} on the Intel lab machine (single core):
+\begin{center}
+\begin{tabular}{l cc cc cc}
+\toprule
+ & \multicolumn{2}{c}{$n=1024$} & \multicolumn{2}{c}{$n=2048$} & \multicolumn{2}{c}{$n=4096$} \\
+ & time & vs u8 & time & vs u8 & time & vs u8 \\
+\midrule
+\code{unroll\_8}           & 0.160 & 1.00\x & 2.948 & 1.00\x & 23.360 & 1.00\x \\
+\code{cache\_friendly}     & 0.111 & 1.44\x & 0.954 & 3.09\x & 9.764 & 2.39\x \\
+\code{transpose\_vector}   & 0.161 & 0.99\x & 3.443 & 0.86\x & 23.387 & 1.00\x \\
+\code{vector} (AVX2+FMA)   & 0.102 & 1.57\x & 0.943 & 3.13\x & 9.916 & 2.36\x \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Interpretation.} Blocking provides almost all of the improvement. \code{vector} is only 1.09\x, 1.01\x\ and 0.98\x\ the speed of \code{cache\_friendly}, and \code{transpose\_vector} equals \code{unroll\_8}. Once the memory problem is solved, the scalar code with 8 independent accumulators already keeps the CPU's FP units busy, and SIMD overheads (unaligned loads, the horizontal sum) cancel the rest. This differs from the course slides' reference table, where vectorization on top of blocking helps much more; the likely reasons are a weaker scalar base in the slides and a newer CPU with stronger scalar FMA throughput here.
+
+\textbf{Note on the system.} The M2 Pro cannot compile the AVX2 code, so the final measurements were taken on an x86 laptop with the command \code{gcc -O3 -mavx2 -mfma -Wall -o matrix\_mult\_v2 matrix\_mult\_v2.c -lm} and \code{taskset -c 0}. All four methods passed the check against \code{unroll\_8}.
+
+\section{PH4-extra: Porting an AVX2 Kernel to ARM}
+
+\textbf{Task.} An instructor-supplied x86 kernel (\code{matrix\_mult\_vector\_4x32}, hand-scheduled AVX2 with prefetching) is the baseline; the aim was a kernel for the author's M2 Pro at least 1.20\x\ faster. The instructor's source is not published in the repository.
+
+\textbf{Work done.} The kernel was ported to clang/macOS and run as an x86\_64 binary under Rosetta~2 (with AVX advertised to the translator). Several x86 variants were tried (\code{kblock256}, no prefetch, 2$\times$16, 4$\times$8, 4$\times$12 register tilings), and a native NEON kernel (\code{neon\_4x8}) was written. \code{run\_extra.sh} builds both binaries, runs the same sizes and prints the comparison; raw output is in \code{05-ph4-extra-neon-kernel/results/}.
+
+\textbf{Measured} (single thread, seconds):
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+ & $n=1024$ & $n=2048$ & $n=4096$ \\
+\midrule
+ported 4$\times$32 (x86 via Rosetta 2) & 0.183 & 1.448 & 11.503 \\
+\code{neon\_4x8} (native arm64)        & 0.043 & 0.370 & 2.995 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The native kernel is about 3.8--4.3\x\ faster than the translated one (ratios computed from these times), well above the 1.20\x\ target. This is a comparison across \emph{architectures plus a binary translator}, not of two kernels on equal footing. The best variant of the translated kernel itself was only 1.03--1.10\x\ better than the port.
+
+\section{PH5: OpenMP}
+
+\textbf{Plan.} Parallelize over rows $i$ of $C$. Each element $c_{ij}$ is written by exactly one thread and $B^T$ is read-only, so no atomics or reductions are needed. The team is created once with \code{\#pragma omp parallel} outside the block loop (re-creating it inside would cost more than the work), and \code{\#pragma omp for schedule(static)} splits the $i$ loop into equal chunks.
+
+\begin{minted}{c}
+#pragma omp parallel
+{
+    for (jj = 0; jj < n; jj += block_size) {
+        #pragma omp for schedule(static)
+        for (i = 0; i < n; i++)
+            /* compute row i of the current column block */
+    }
+}
+\end{minted}
+
+\textbf{Three versions.}
+\begin{itemize}
+  \item \code{matrix\_mult\_omp}: threads + AVX2/FMA + blocking (x86 only).
+  \item \code{matrix\_mult\_omp\_portable}: threads + blocking, scalar (works on both systems).
+  \item \code{matrix\_mult\_omp\_unroll8}: threads only, \emph{no} blocking, built to separate the effect of threading from the effect of blocking.
+\end{itemize}
+
+\textbf{Measurement pitfall.} On macOS (POSIX) \code{clock()} returns CPU time summed over all threads, not elapsed time; a test with 4 threads doing equal work showed \code{clock()} about 4\x\ the single-thread value while wall time stayed flat. Without a fix, the parallel code would look slower with more threads. A separate Mac source (\code{matrix\_mult\_v2\_mac.c}) therefore times the PH5 block with \code{omp\_get\_wtime()}; no kernel was changed. On the MinGW system \code{clock()} behaves like wall time.
+
+\textbf{Results.} Speed-up of the fastest configuration over the best single-thread PH4 method measured in the same run:
+\begin{center}
+\begin{tabular}{llcc}
+\toprule
+System & Best configuration & $n$ & vs.\ best sequential \\
+\midrule
+Windows VM (8 vCPU) & \code{omp} (AVX2) @ 8 threads & 1024 & 5.06\x \\
+ & \code{omp\_portable} @ 8 & 2048 & 5.62\x \\
+ & \code{omp} (AVX2) @ 8 & 4096 & 3.67\x \\
+M2 Pro (10 cores) & \code{omp\_unroll8} @ 10 & 1024 & 4.81\x \\
+ & \code{omp\_portable} @ 10 & 2048 & 5.35\x \\
+ & \code{omp\_portable} @ 10 & 4096 & 4.96\x \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Findings.}
+\begin{itemize}
+  \item Scaling is close to linear for 1$\to$2 and 2$\to$4 threads on both systems (about 3.2--3.7\x\ at 4 threads for $n\le 2048$), then flattens.
+  \item On the M2 Pro the unblocked \code{omp\_unroll8} stops scaling early: at $n=4096$ it reaches only 3.18\x\ at 10 threads against 5.43\x\ for the blocked \code{omp\_portable} (both relative to \code{unroll\_8}). Threads share memory bandwidth, so cutting memory traffic with blocking matters more as more threads run. On the Windows VM the three versions stay within about 10\% of each other at 8 threads.
+  \item The M2 Pro has 6 performance and 4 efficiency cores; \code{schedule(static)} gives every thread equal chunks regardless of core type, so beyond 6 threads the slower cores can hold up each block's barrier. This fits the uneven gains between 4 and 8 threads but cannot be separated from bandwidth limits with this data alone.
+  \item Correctness: 36 (Windows) and 30 (Mac) combinations of size, thread count and method were each run three times and compared with \code{unroll\_8}; all passed and no race-condition warning appeared. A clean run does not prove the absence of races; the argument rests on the disjoint writes to $C$.
+\end{itemize}
+Compared with the course slide's \code{omp}'ed row (0.12\,s at $n=2048$, 0.88\,s at $n=4096$), the best results here are about 6\x\ and 10\x\ slower on the Windows VM and 2.0\x\ and 2.4\x\ slower on the Mac. The VM's overhead and the lack of AVX2 on the Mac are plausible reasons; the slide's hardware is unknown.
+
+\section{Final Exam}
+
+\subsection{Q1: Fast $\ln 2$ at \code{-O0}}
+\textbf{Task.} Compute $\ln 2=1-\tfrac12+\tfrac13-\dots$ with $n=2^{36}$ terms to about 9 digits, as much faster than a scalar loop as possible, single-threaded and compiled with \code{-O0}. The first target was 20\x, then 40\x\ as a stretch. The instructor's harness prints the speed-up.
+
+\textbf{Algebra.} Pairing terms removes the sign handling and halves the term count: $\frac1{2m-1}-\frac1{2m}=\frac1{(2m-1)(2m)}$.
+
+\textbf{Path.}
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{Plain GNU C vectors} (\code{my\_ln2\_first.c}): 1.85\x. At \code{-O0} the compiler spills every vector local to the stack around every statement; the hot loop was full of 32-byte store/load pairs.
+  \item \emph{Division merging} (\code{my\_ln2\_second.c}): the divide is the bottleneck, and $\frac1a+\frac1b=\frac{a+b}{ab}$ trades one divide for a few multiplies and adds, so fewer divides are issued per lane.
+  \item \emph{Register pinning + inline assembly} (\code{my\_ln2.c}): pinning the persistent vectors to \code{ymm0}--\code{ymm5} (caller-saved on Win64, so no prologue saves) and unrolling with \code{.rept} reached 30--31\x, past the 20\x\ target.
+  \item \emph{Dead end: OpenMP.} Splitting the sum across threads was tried at \code{-O2} and abandoned.
+  \item \emph{Dead end: plain C without asm.} Across vectorization styles, 2--8-fold division merging and compiler flags, plain C vector code plateaued at 9.6--10.2\x.
+  \item \emph{Stretch to 40\x.} Deeper (8-leaf) merging gave 21.8\x\ with a serial offset chain, 27.8\x\ with a balanced tree, 29.5\x\ and 32.7\x\ with two chains; a single chain with a persistent constant and no extra \code{.rept} gave the final 33.5\x. The 40\x\ stretch goal was not reached.
+\end{enumerate}
+The logged run in the repository shows a speed-up of 32.71\x\ with $\ln 2$ matching to about 9 digits (0.69314718). Three repeated runs gave 32.9\x, 33.5\x\ and 32.7\x.
+
+\subsection{Q2: Vectorized Taylor-series $e^x$}
+\textbf{Task.} Fill an array of $2^{28}$ floats with $e^x$, $x=iK/n$, using a 51-term Taylor polynomial, on 4 cores with AVX2, matching the scalar reference within $10^{-5}$.
+
+\textbf{Design.}
+\begin{itemize}
+  \item AVX2 intrinsics, 8 floats per vector, four vectors per iteration (32 elements) for ILP.
+  \item OpenMP with 4 threads on contiguous slices rounded to multiples of 8 so aligned stores stay aligned.
+  \item \textbf{Horner evaluation with FMA.} The reference's forward recurrence \code{ex+=y; y*=x/(i+2)} makes $y\approx x^k/k!$ shrink into the \emph{subnormal} float range for most elements, which takes a slow microcode path on x86. Horner's rule, $p\leftarrow 1+\frac xk p$ for $k=50\dots1$ with a reciprocal table, keeps $p$ in $[1,e^x]$. Forcing flush-to-zero on the original forward loop gave a 3\x\ speed-up by itself, which confirmed that subnormals, not instruction count, dominated.
+\end{itemize}
+\textbf{Result.} Three runs gave speed-ups of 360.5\x, 311.8\x\ and 327.6\x\ (about 333\x\ on average; reference 62--72\,s against 0.20\,s), with zero mismatches. The ideal from SIMD and threads alone would be about 32\x; the rest comes from removing the subnormal slow path, and the reference suffers from it as well.
+
+\section{Common Lessons}
+\begin{enumerate}[leftmargin=1.5em]
+  \item \textbf{Find the bottleneck first.} Each phase started from the limiting resource of the previous one: memory latency (PH1$\to$PH2), dependency chains (PH2$\to$PH3), memory traffic again (PH3$\to$PH4), single-core limits (PH4$\to$PH5).
+  \item \textbf{Memory before compute.} Transpose and blocking gave more than any register or SIMD trick until the memory problem was solved. Afterwards, SIMD on top of a well-unrolled scalar kernel gave little.
+  \item \textbf{Measure the measurement.} \code{clock()} semantics, Rosetta translation, a VM, and pinned cores each changed how results had to be read.
+  \item \textbf{Know the numerical effects.} Subnormal floats (Q2) and divide throughput (Q1) dominated runtime in ways instruction counts do not show.
+  \item \textbf{Verify against a reference.} Starting in PH3 each variant was checked against a baseline (\code{PASS}); the same discipline carried over to the exam.
+\end{enumerate}
+
+\section{Limitations}
+\begin{itemize}
+  \item Phases ran on different machines, so only within-phase ratios are meaningful; absolute times are not.
+  \item The core-count and pipeline-depth statements in PH3 and PH5 are interpretations of the timing trends, not measured microarchitectural facts. No hardware counters were used.
+  \item Single runs per configuration (except Q1 and Q2) mean small differences of a few percent are within measurement noise.
+  \item The 40\x\ stretch goal in Q1 was not met.
+\end{itemize}
+
+\section{Repository Map}
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Folder & Content \\
+\midrule
+\code{01-ph1-matmul-baselines} & PH1 source, report \\
+\code{02-ph2-transpose-blocking} & PH2 source, report \\
+\code{03-ph3-loop-unrolling} & PH3 source, report \\
+\code{04-ph4-blocking-vectorization} & PH4 source, report \\
+\code{05-ph4-extra-neon-kernel} & PH4-extra source, script, raw logs \\
+\code{06-ph5-openmp} & PH5 source (x86 and Mac variants), report \\
+\code{07-exam-q1-ln2-asm} & Q1 sources, optimization log, report \\
+\code{08-exam-q2-taylor-exp} & Q2 sources, data summary, report \\
+\bottomrule
+\end{tabular}
+\end{center}
+Instructor-provided slides, harnesses and kernel code are not part of the repository.
+
+\end{document}
