@@ -1,0 +1,405 @@
+
+% -------------------------------------------------------
+%  Abstract
+% -------------------------------------------------------
+\section{نتایج اجرا}
+
+\subsection{مقایسه‌ی پنج روش به ازای \lr{n} های مختلف}
+
+در این فاز، دو روش جدید \lr{\texttt{matrix\_mult\_transpose}} و
+\lr{\texttt{matrix\_mult\_block}} (با \lr{block\_size = 64}) به برنامه‌ی فاز ۱
+اضافه شده‌اند. جدول زیر نتایج کامل هر پنج روش را برای سه اندازه‌ی ماتریس نشان
+می‌دهد.
+
+\begin{table}[H]
+	\centering
+	\caption{زمان اجرا (ثانیه) --- \lr{block\_size = 64}}
+	\label{tab:main}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{روش}
+		& \textbf{\lr{n = 1024}}
+		& \textbf{\lr{n = 2048}}
+		& \textbf{\lr{n = 4096}} \\
+		\hline
+		\lr{\texttt{matrix\_mult\_index}}
+		& \lr{5.00}   & \lr{85.86}   & \lr{1066.08} \\
+		\lr{\texttt{matrix\_mult\_ptr\_no\_reg}}
+		& \lr{5.31}   & \lr{56.75}   & \lr{621.26}  \\
+		\lr{\texttt{matrix\_mult\_ptr\_reg}}
+		& \lr{1.66}   & \lr{45.77}   & \lr{365.59}  \\
+		\lr{\texttt{matrix\_mult\_transpose}}
+		& \lr{1.65}   & \lr{13.42}   & \lr{107.12}  \\
+		\cellcolor{bestcell}\lr{\texttt{matrix\_mult\_block}}
+		& \cellcolor{bestcell}\lr{1.41}
+		& \cellcolor{bestcell}\lr{11.66}
+		& \cellcolor{bestcell}\lr{88.04}  \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\subsection{تأثیر اندازه‌ی بلوک روی \lr{matrix\_mult\_block}}
+
+جدول زیر عملکرد روش \lr{block} را به ازای سه اندازه‌ی بلوک و سه اندازه‌ی ماتریس
+مقایسه می‌کند.
+
+\begin{table}[H]
+	\centering
+	\caption{زمان اجرای \lr{matrix\_mult\_block} (ثانیه) به ازای اندازه‌های مختلف بلوک}
+	\label{tab:blocksizes}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{اندازه‌ی بلوک}
+		& \textbf{\lr{n = 1024}}
+		& \textbf{\lr{n = 2048}}
+		& \textbf{\lr{n = 4096}} \\
+		\hline
+		\lr{16}
+		& \cellcolor{bestcell}\lr{1.31}
+		& \cellcolor{bestcell}\lr{10.67}
+		& \lr{90.87} \\
+		\cellcolor{bestcell}\lr{64}
+		& \lr{1.41}
+		& \lr{11.66}
+		& \cellcolor{bestcell}\lr{88.04} \\
+		\lr{128} & \lr{1.55} & \lr{12.06} & \lr{103.83} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+نکته‌ی جالب: بلوک ۱۶ در \lr{n=1024} و \lr{n=2048} بهترین عملکرد را دارد، اما
+در \lr{n=4096} از بلوک ۶۴ کندتر می‌شود. این رفتار در بخش~\ref{sec:blocksize}
+تحلیل می‌شود.
+
+% -------------------------------------------------------
+%  Section 2: transpose analysis
+% -------------------------------------------------------
+\section{روش \lr{matrix\_mult\_transpose}}
+
+\subsection{ایده‌ی اصلی}
+
+مشکل اساسی روش‌های فاز ۱ دسترسی \lr{column-wise} به ماتریس $B$ در حلقه‌ی داخلی
+بود. در هر گام \lr{\texttt{bt += n}} اجرا می‌شد و در هر دسترسی یک \lr{cache line}
+جدید (۶۴ بایت $=$ ۸ عنصر \lr{double}) بارگذاری می‌شد اما تنها یک عنصر از آن مصرف
+می‌گردید.
+
+روش \lr{transpose} با ترانهادن $B$ پیش از ضرب، این مشکل را برطرف می‌کند. پس از
+ترانهاده، عناصر هر ستون اصلی $B$ به‌صورت پشت‌سرهم در حافظه قرار می‌گیرند و دسترسی
+در حلقه‌ی داخلی کاملاً \lr{sequential} می‌شود.
+
+\subsection{پیاده‌سازی}
+
+\begin{latin}
+	\begin{verbatim}
+		void matrix_mult_transpose(int n, double *a, double *b, double *c)
+		{
+			register double *bT = (double *)_aligned_malloc(
+			n * n * sizeof(double), 64);
+			// transpose B into bT  -- O(n^2)
+			for (i = 0; i < n; i++)
+			for (j = 0; j < n; j++)
+			bT[j * n + i] = b[i * n + j];
+			
+			// multiply: both at and bt advance sequentially
+			for (i = 0; i < n; i++, a += n)
+			for (j = 0; j < n; j++, c++) {
+				cij = 0;
+				for (k = 0, at = a, bt = &bT[j*n]; k < n; k++, at++, bt++)
+				cij += *at * *bt;
+				*c = cij;
+			}
+			_aligned_free(bT);
+		}
+	\end{verbatim}
+\end{latin}
+
+\subsection{تحلیل عملکرد}
+
+\begin{table}[H]
+	\centering
+	\caption{نسبت بهبود \lr{transpose} نسبت به \lr{ptr\_reg}}
+	\label{tab:transpose_speedup}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{اندازه}
+		& \textbf{\lr{ptr\_reg} (s)}
+		& \textbf{\lr{transpose} (s)}
+		& \textbf{بهبود} \\
+		\hline
+		\lr{n = 1024} & \lr{1.66} & \lr{1.65} & \lr{1.01$\times$} \\
+		\lr{n = 2048} & \lr{45.77} & \lr{13.42} & \lr{3.41$\times$} \\
+		\lr{n = 4096} & \lr{365.59} & \lr{107.12} & \lr{3.41$\times$} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+در \lr{n = 1024}، حجم داده‌ها (۲۴ \lr{MB}) هنوز در مرز \lr{SLC} قرار دارد و
+بخش قابل‌توجهی از دسترسی‌ها \lr{cache hit} می‌خورند؛ بنابراین مزیت
+\lr{sequential access} چندان محسوس نیست. اما از \lr{n = 2048} به بعد، حجم
+داده‌ها کاملاً از \lr{SLC} سرریز می‌شود. در این شرایط، دسترسی \lr{sequential}
+به $B^T$ در برابر دسترسی \lr{column-wise} به $B$ مزیت بسیار بزرگی دارد.
+
+ثابت بودن نسبت بهبود (۳.۴۱×) از \lr{n=2048} به \lr{n=4096} نشان می‌دهد که هر دو
+اندازه در رژیم \lr{RAM-bound} هستند و رفتار مقیاس‌پذیر و پیش‌بینی‌پذیری دارند.
+
+هزینه‌ی ترانهادن از مرتبه‌ی $O(n^2)$ است که در برابر $O(n^3)$ ضرب ناچیز است.
+
+% -------------------------------------------------------
+%  Section 3: block analysis
+% -------------------------------------------------------
+\section{روش \lr{matrix\_mult\_block}}
+
+\subsection{ایده‌ی اصلی: \lr{Cache Blocking}}
+
+روش \lr{block} با تقسیم ماتریس‌ها به بلوک‌های $b \times b$ مطمئن می‌شود که
+داده‌های هر بلوک در طول محاسبه‌ی آن بلوک در \lr{cache} باقی بمانند. این تکنیک
+\lr{cache blocking} یا \lr{tiling} نام دارد و از هر دو نوع \lr{locality} بهره
+می‌برد:
+
+\begin{itemize}
+	\item \textbf{\lr{Spatial locality}:} دسترسی متوالی در بازه‌ی هر بلوک.
+	\item \textbf{\lr{Temporal locality}:} یک بلوک از $B$ توسط چندین سطر مختلف
+	$A$ استفاده می‌شود پیش از آنکه از \lr{cache} خارج شود.
+\end{itemize}
+
+\subsection{پیاده‌سازی}
+
+\begin{latin}
+	\begin{verbatim}
+		void matrix_mult_block(int n, int block_size, double *a, double *b, double *c)
+		{
+			for (i=0; i<n; i++) for (j=0; j<n; j++) c[i*n+j] = 0;
+			
+			for (ii = 0; ii < n; ii += block_size)          // block row of A
+			for (jj = 0; jj < n; jj += block_size)        // block col of B
+			for (kk = 0; kk < n; kk += block_size)      // shared block dim
+			for (i = ii; i < ii+block_size && i < n; i++)
+			for (j = jj; j < jj+block_size && j < n; j++) {
+				cij = c[i*n+j];
+				for (k=kk, at=&a[i*n+kk], bt=&b[kk*n+j];
+				k < kk+block_size && k < n;
+				k++, at++, bt+=n)
+				cij += *at * *bt;
+				c[i*n+j] = cij;
+			}
+		}
+	\end{verbatim}
+\end{latin}
+
+\subsection{انتخاب اندازه‌ی بلوک}
+\label{sec:blocksize}
+
+با توجه به مشخصات \lr{Apple M2 Pro}، \lr{L1 Data Cache} هر هسته‌ی پرقدرت برابر
+۱۲۸ \lr{KB} است. حجم سه بلوک فعال ($A$، $B$، $C$) برابر است با:
+
+\[
+\text{حجم سه بلوک} = 3 \times b^2 \times 8 \quad \text{(بایت)}
+\]
+
+\begin{table}[H]
+	\centering
+	\caption{حجم بلوک‌ها و جایگیری در \lr{cache}}
+	\label{tab:block_cache}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{اندازه‌ی بلوک ($b$)}
+		& \textbf{حجم یک بلوک}
+		& \textbf{حجم سه بلوک}
+		& \textbf{وضعیت در \lr{L1 (128 KB)}} \\
+		\hline
+		\lr{16}  & \lr{2 KB}   & \lr{6 KB}   & کاملاً جا می‌شود (\lr{5\%} اشغال) \\
+		\cellcolor{bestcell}\lr{64}
+		& \cellcolor{bestcell}\lr{32 KB}
+		& \cellcolor{bestcell}\lr{96 KB}
+		& \cellcolor{bestcell}جا می‌شود (\lr{75\%} اشغال) \\
+		\lr{128} & \lr{128 KB} & \lr{384 KB} & سرریز از \lr{L1} به \lr{L2} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\subsection{تحلیل تأثیر اندازه‌ی بلوک}
+
+\begin{table}[H]
+	\centering
+	\caption{مقایسه‌ی اندازه‌های مختلف بلوک --- بهبود نسبت به \lr{ptr\_reg}}
+	\label{tab:block_speedup}
+	\begin{tabular}{|c|c|c|c|c|c|c|}
+		\hline
+		\multirow{2}{*}{\textbf{بلوک}}
+		& \multicolumn{2}{c|}{\textbf{\lr{n = 1024}}}
+		& \multicolumn{2}{c|}{\textbf{\lr{n = 2048}}}
+		& \multicolumn{2}{c|}{\textbf{\lr{n = 4096}}} \\
+		\cline{2-7}
+		& زمان & بهبود & زمان & بهبود & زمان & بهبود \\
+		\hline
+		\lr{16}
+		& \cellcolor{bestcell}\lr{1.31s} & \cellcolor{bestcell}\lr{1.27$\times$}
+		& \cellcolor{bestcell}\lr{10.67s} & \cellcolor{bestcell}\lr{4.29$\times$}
+		& \lr{90.87s} & \lr{11.73$\times$} \\
+		\lr{64}
+		& \lr{1.41s} & \lr{1.18$\times$}
+		& \lr{11.66s} & \lr{3.93$\times$}
+		& \cellcolor{bestcell}\lr{88.04s} & \cellcolor{bestcell}\lr{12.11$\times$} \\
+		\lr{128}
+		& \lr{1.55s} & \lr{1.07$\times$}
+		& \lr{12.06s} & \lr{3.79$\times$}
+		& \lr{103.83s} & \lr{10.27$\times$} \\
+		\hline
+		\lr{ptr\_reg} & \lr{1.66s} & --- & \lr{45.77s} & --- & \lr{365.59s} & --- \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\subsubsection{رفتار در \lr{n = 1024} و \lr{n = 2048}}
+
+در این دو اندازه، عملکرد با افزایش اندازه‌ی بلوک کاهش می‌یابد:
+بلوک ۱۶ سریع‌ترین و بلوک ۱۲۸ کندترین است. دلیل این است که با $b = 16$، سه بلوک
+فعال تنها ۶ \lr{KB} اشغال می‌کنند و تمام دسترسی‌های درون بلوک \lr{L1 hit} هستند.
+با $b = 128$، سه بلوک ۳۸۴ \lr{KB} فضا می‌خواهند که کاملاً از \lr{L1} سرریز
+می‌شود و پردازنده مجبور به مراجعه به \lr{L2} می‌شود.
+
+\subsubsection{تغییر رفتار در \lr{n = 4096}}
+
+در \lr{n = 4096}، ترتیب برعکس می‌شود: بلوک ۶۴ (۸۸.۰۴ ثانیه) از بلوک ۱۶
+(۹۰.۸۷ ثانیه) سریع‌تر است. دلیل این تغییر رفتار، تعداد بلوک‌هایی است که باید
+پردازش شوند:
+
+\[
+\text{تعداد بلوک در هر بُعد} = \left\lceil \frac{n}{b} \right\rceil
+\]
+
+\begin{table}[H]
+	\centering
+	\caption{تعداد بلوک‌ها و سربار ناشی از آن در \lr{n=4096}}
+	\label{tab:block_overhead}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{اندازه‌ی بلوک}
+		& \textbf{تعداد بلوک در هر بُعد}
+		& \textbf{کل بلوک‌های \lr{C}}
+		& \textbf{سربار حلقه‌های بیرونی} \\
+		\hline
+		\lr{16}  & \lr{256} & \lr{65,536}  & بسیار زیاد \\
+		\lr{64}  & \lr{64}  & \lr{4,096}   & متوسط \\
+		\lr{128} & \lr{32}  & \lr{1,024}   & کم \\
+		\hline
+	\end{tabular}
+\end{table}
+
+با $b = 16$ در \lr{n = 4096}، تعداد تکرارهای حلقه‌های بیرونی (سه حلقه‌ی
+\lr{ii}، \lr{jj}، \lr{kk}) بسیار زیاد است. سربار ناشی از شرط‌های مرزی
+(\lr{\texttt{i < ii + block\_size \&\& i < n}})، مقداردهی اولیه‌ی \lr{\texttt{cij}}
+و ذخیره‌ی آن در حافظه برای هر بلوک، در مجموع هزینه‌ای قابل‌توجه ایجاد می‌کند. در
+\lr{n = 1024} این سربار در مقابل هزینه‌ی \lr{cache miss} ناچیز است، اما در
+\lr{n = 4096} که تعداد بلوک‌ها ۱۶ برابر بیشتر است، سربار حلقه‌های بیرونی اهمیت
+پیدا می‌کند و مزیت \lr{L1 fit} بلوک ۱۶ را جبران می‌کند.
+
+بلوک ۶۴ در \lr{n = 4096} نقطه‌ی تعادل بهتری بین تعداد بلوک‌ها و جایگیری در
+\lr{L1 cache} ایجاد می‌کند.
+
+% -------------------------------------------------------
+%  Section 4: n=4096 analysis
+% -------------------------------------------------------
+\section{تحلیل رفتار در \lr{n = 4096}}
+
+\subsection{حجم داده‌ها}
+
+در \lr{n = 4096}، حجم کل سه ماتریس برابر است با:
+\[
+3 \times 4096^2 \times 8 \approx 384 \text{ \lr{MB}}
+\]
+
+این حجم نه‌تنها از \lr{SLC} (۲۴ \lr{MB}) بلکه از \lr{L2} (۴۰ \lr{MB}) نیز
+بسیار فراتر می‌رود. بنابراین تقریباً تمام دسترسی‌ها به \lr{RAM} ختم می‌شوند.
+
+\subsection{بررسی رشد زمان اجرا}
+
+با دو برابر شدن $n$ از ۲۰۴۸ به ۴۰۹۶، از پیچیدگی $O(n^3)$ انتظار ۸ برابر شدن
+داریم. جدول زیر نسبت واقعی رشد را نشان می‌دهد:
+
+\begin{table}[H]
+	\centering
+	\caption{نسبت رشد زمان اجرا از \lr{n=2048} به \lr{n=4096}}
+	\label{tab:growth}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{روش}
+		& \textbf{\lr{n=2048} (s)}
+		& \textbf{\lr{n=4096} (s)}
+		& \textbf{نسبت رشد} \\
+		\hline
+		\lr{\texttt{index}}        & \lr{85.86}  & \lr{1066.08} & \lr{12.42$\times$} \\
+		\lr{\texttt{ptr\_no\_reg}} & \lr{56.75}  & \lr{621.26}  & \lr{10.95$\times$} \\
+		\lr{\texttt{ptr\_reg}}     & \lr{45.77}  & \lr{365.59}  & \lr{7.99$\times$}  \\
+		\lr{\texttt{transpose}}    & \lr{13.42}  & \lr{107.12}  & \lr{7.98$\times$}  \\
+		\lr{\texttt{block (16)}}   & \lr{10.67}  & \lr{90.87}   & \lr{8.52$\times$}  \\
+		\lr{\texttt{block (64)}}   & \lr{11.66}  & \lr{88.04}   & \lr{7.55$\times$}  \\
+		\lr{\texttt{block (128)}}  & \lr{12.06}  & \lr{103.83}  & \lr{8.61$\times$}  \\
+		\hline
+	\end{tabular}
+\end{table}
+
+روش‌های \lr{ptr\_reg}، \lr{transpose} و \lr{block (64)} رشدی نزدیک یا کمتر از ۸
+برابر دارند که منطبق با رفتار نظری $O(n^3)$ در رژیم \lr{RAM-bound} است.
+
+روش‌های \lr{index} و \lr{ptr\_no\_reg} رشد بیش از ۸ برابر دارند زیرا دسترسی
+\lr{column-wise} به $B$ با بزرگ‌تر شدن ماتریس فشار بیشتری به باس حافظه وارد
+می‌کند و \lr{hardware prefetcher} قادر به پیش‌بینی الگوی دسترسی نامنظم نیست.
+
+رشد کمی بالاتر از ۸× در \lr{block (16)} و \lr{block (128)} (8.52× و 8.61×) به
+سربار حلقه‌های بیرونی و فشار بیشتر \lr{cache} در این دو اندازه مربوط می‌شود.
+
+% -------------------------------------------------------
+%  Section 5: Full comparison
+% -------------------------------------------------------
+\section{مقایسه‌ی کلی}
+
+\begin{table}[H]
+	\centering
+	\caption{جدول جامع نسبت بهبود نسبت به \lr{matrix\_mult\_index}}
+	\label{tab:speedup_full}
+	\begin{tabular}{|c|c|c|c|}
+		\hline
+		\textbf{روش}
+		& \textbf{\lr{n = 1024}}
+		& \textbf{\lr{n = 2048}}
+		& \textbf{\lr{n = 4096}} \\
+		\hline
+		\lr{\texttt{index}}        & \lr{1.00$\times$} & \lr{1.00$\times$} & \lr{1.00$\times$} \\
+		\lr{\texttt{ptr\_no\_reg}} & \lr{0.94$\times$} & \lr{1.51$\times$} & \lr{1.72$\times$} \\
+		\lr{\texttt{ptr\_reg}}     & \lr{3.01$\times$} & \lr{1.88$\times$} & \lr{2.92$\times$} \\
+		\lr{\texttt{transpose}}    & \lr{3.03$\times$} & \lr{6.40$\times$} & \lr{9.95$\times$} \\
+		\lr{\texttt{block (16)}}   & \lr{3.82$\times$} & \lr{8.05$\times$} & \lr{11.73$\times$} \\
+		\cellcolor{bestcell}\lr{\texttt{block (64)}}
+		& \cellcolor{bestcell}\lr{3.55$\times$}
+		& \cellcolor{bestcell}\lr{7.36$\times$}
+		& \cellcolor{bestcell}\lr{12.11$\times$} \\
+		\lr{\texttt{block (128)}}  & \lr{3.23$\times$} & \lr{7.11$\times$} & \lr{10.27$\times$} \\
+		\hline
+	\end{tabular}
+\end{table}
+
+\subsection{نتیجه‌گیری}
+
+\textbf{۱. بهینه‌سازی الگوریتمی از بهینه‌سازی سطح پایین بسیار قوی‌تر است.}
+روش \lr{ptr\_reg} با استفاده از ثبات‌های پردازنده بهبود حدود ۳ برابری نسبت به
+\lr{index} می‌دهد؛ اما روش \lr{block} با همین پردازنده تا ۱۲ برابر بهبود
+می‌دهد.
+
+\textbf{۲. اندازه‌ی بلوک بهینه به تعادل میان جایگیری در \lr{L1} و سربار
+	حلقه‌ها بستگی دارد.}
+در اندازه‌های کوچک‌تر ($n \leq 2048$)، بلوک ۱۶ که سه بلوک فعال آن تنها ۶
+\lr{KB} اشغال می‌کنند بهترین عملکرد را دارد. اما در \lr{n = 4096}، سربار تعداد
+زیاد بلوک‌ها باعث می‌شود بلوک ۶۴ به نقطه‌ی تعادل بهتری برسد. بلوک ۱۲۸ که از
+\lr{L1} سرریز می‌شود در همه‌ی اندازه‌ها ضعیف‌ترین عملکرد را دارد.
+
+\textbf{۳. مزیت روش‌های \lr{cache-friendly} با افزایش $n$ بیشتر می‌شود.}
+نسبت بهبود \lr{block (64)} نسبت به \lr{index} از ۳.۵۵× در \lr{n=1024} به
+۱۲.۱۱× در \lr{n=4096} رسید. با بزرگ‌تر شدن مسئله، آگاهی از سلسله‌مراتب حافظه
+اهمیت بیشتری پیدا می‌کند.
+
+\textbf{۴. روش‌های \lr{cache-friendly} در رژیم \lr{RAM-bound} رشد $O(n^3)$
+	طبیعی دارند.}
+ثابت بودن نسبت بهبود \lr{transpose} در ۳.۴۱× و رشد نزدیک به ۸× در \lr{block (64)}
+نشان می‌دهد این روش‌ها با افزایش اندازه به‌طور پیش‌بینی‌پذیر رفتار می‌کنند، در
+حالی که روش‌های \lr{column-wise} رشد بدتر از $O(n^3)$ دارند.
