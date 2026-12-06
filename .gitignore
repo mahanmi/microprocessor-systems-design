@@ -1,0 +1,55 @@
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# Compiled binaries and objects
+*.o
+*.obj
+*.exe
+*.out
+*.a
+*.so
+*.dylib
+matrix_mult_v2
+matrix_mult_v2_x86
+matrix_mult_v2_mac
+matrix_mult_v2_mac_noomp
+matrix_mult_v2_noomp
+
+# LaTeX build output
+*.aux
+*.log
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+*.bbl
+*.blg
+_minted*/
+
+# Vivado
+*.runs/
+*.cache/
+*.sim/
+*.ip_user_files/
+*.hw/
+*.jou
+*.wdb
+*.bit
+
+# Quartus
+db/
+incremental_db/
+output_files/
+*.qws
+
+# ModelSim / Questa
+work/
+transcript
+vsim.wdb
+*.mpf
+
+# Fonts (install Vazirmatn separately for the LaTeX reports)
+fonts/
